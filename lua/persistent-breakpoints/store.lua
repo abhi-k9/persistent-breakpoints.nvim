@@ -97,29 +97,33 @@ function M.new(directory, cwd)
 	local self = { root = root, path = directory .. "/v1-" .. vim.fn.sha256(root) .. ".json" }
 	local baseline, legacy_baseline, loaded = nil, nil, false
 
-	function self.load()
-		loaded = false
-		local ok, data = pcall(function()
-			baseline = read(self.path)
-			if baseline then
-				local envelope = vim.json.decode(baseline)
-				assert(
-					type(envelope) == "table" and envelope.version == 1 and envelope.root == root,
-					"unknown schema or project identity"
-				)
-				return M.validate(envelope.breakpoints)
-			end
-			-- Legacy names are inherently ambiguous. Never modify/delete that source.
-			local raw = read(directory .. "/" .. legacy .. ".json")
-			legacy_baseline = raw
-			self.legacy = raw ~= nil
-			return raw and M.validate(vim.json.decode(raw)) or {}
-		end)
-		loaded = ok
-		if ok then
-			return data
+	local function read_current()
+		local raw = read(self.path)
+		if raw then
+			local envelope = vim.json.decode(raw)
+			assert(type(envelope) == "table" and envelope.version == 1 and envelope.root == root,
+				"unknown schema or project identity")
+			return M.validate(envelope.breakpoints), raw
 		end
-		return nil, tostring(data)
+		-- Legacy names are inherently ambiguous. Never modify/delete that source.
+		local old = read(directory .. "/" .. legacy .. ".json")
+		return old and M.validate(vim.json.decode(old)) or {}, nil, old
+	end
+
+	function self.peek()
+		local ok, data, raw, old = pcall(read_current)
+		if not ok then
+			return nil, tostring(data)
+		end
+		return data, nil, raw, old
+	end
+
+	function self.load()
+		local data, err
+		data, err, baseline, legacy_baseline = self.peek()
+		loaded = data ~= nil
+		self.legacy = legacy_baseline ~= nil
+		return data, err
 	end
 
 	function self.save(data)

@@ -33,8 +33,8 @@ boundary with nvim-dap and the storage/lifecycle regression suites.
 
 ## Lifecycle and debugger contract
 
-The persistence plugin and DAP load on BufReadPost. Setup reads the cwd store once and restores loaded files. BufReadPost,
-BufWinEnter and SessionLoadPost reconcile arrivals; auto-session also refreshes
+The persistence plugin and DAP load on BufReadPost. Setup reads the cwd store once and restores loaded files. BufReadPost and
+BufWinEnter reconcile the affected buffer. SessionLoadPost checks all loaded buffers; auto-session also refreshes
 after scope restores hidden buffers. JSON filenames never cause files to open,
 and JSON is never executed. Repeated events do not reload an unchanged project.
 
@@ -64,8 +64,12 @@ destinations also prevent destructive project switches.
 
 Raw DAP calls in untracked files remain outside automatic persistence. In tracked
 files, DAP UI/raw changes are captured on write/unload/exit: raw calls are not a
-guaranteed temporary-breakpoint API. Out-of-range saved lines warn and retain
-that file's stored data instead of treating partial restoration as deletion.
+guaranteed temporary-breakpoint API. Restore matches live and saved breakpoints by line. When their fields differ at the
+same line, it warns and keeps the live fields. A load callback error produces a warning
+and restoration continues. Out-of-range lines remain in snapshots alongside valid
+breakpoints. Later buffer and session refreshes retry them. Use `:PBList` to find
+unresolved entries, `:PBEdit {saved-line}` to move one to the cursor in its file,
+or `:PBRemoveUnresolved {saved-line}` to remove it.
 
 ## Storage and migration
 
@@ -95,7 +99,7 @@ are never rewritten or removed.** A changed legacy source during migration
 rejects saving. Old filename collisions cannot be disambiguated: inspect imported
 markers when projects had colliding names. Other cwd aliases and custom legacy
 `save_dir` overrides require manual review; no speculative scan imports other
-projects. The plugin retains `setup({save_dir = ...})` for custom storage. Update old
+projects. The plugin retains `setup({save_dir = ...})` for custom storage. A relative directory is resolved against the effective cwd at setup. Update old
 Lazy overrides to the fork owner; do not install both repositories. Do not mix old/new editors during migration.
 
 For rollback, close editors, back up the checkpoint directory, restore the
@@ -126,6 +130,11 @@ storage error. Project names containing literal environment references such as
 `$PROJECT` now get their own store. If an older version expanded the name,
 inspect the old project's snapshot before moving any breakpoints. Its store may
 also contain breakpoints from the directory with the expanded name.
+
+After a conflict, use `:PBDiff` in the rejected editor to inspect additions,
+removals and field changes. It compares the pending snapshot with a fresh read of
+the owned store, including entries for unloaded files. The comparison leaves the
+save baseline intact, so a later save still detects the conflict.
 
 In the editor whose save was rejected, run `:PBExport <file>` before quitting.
 Choose a new filename in an existing directory where you keep backups. File

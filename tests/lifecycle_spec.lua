@@ -15,6 +15,7 @@ describe("persistent breakpoint lifecycle", function()
 		package.loaded["persistent-breakpoints.core"] = nil
 		api = require("persistent-breakpoints.core")
 		package.loaded["persistent-breakpoints.api"] = nil
+		package.loaded["persistent-breakpoints.views"] = nil
 	end
 	before_each(function()
 		pcall(vim.api.nvim_del_augroup_by_name, "persistent_breakpoints")
@@ -30,6 +31,7 @@ describe("persistent breakpoint lifecycle", function()
 		dap.clear_breakpoints()
 		reset()
 		api.setup({ directory = root .. "/store" })
+		vim.cmd.runtime("plugin/persistent-breakpoints.vim")
 	end)
 	after_each(function()
 		pcall(vim.api.nvim_del_augroup_by_name, "persistent_breakpoints")
@@ -126,6 +128,182 @@ describe("persistent breakpoint lifecycle", function()
 		vim.api.nvim_exec_autocmds("SessionLoadPost", {})
 		assert.equals(1, #points(buf))
 	end)
+	local function seed(map)
+		local disk = Store.new(root .. "/store", root)
+		assert(disk.load())
+		assert(disk.save(map))
+		return disk
+	end
+
+	it("merges live and saved lines and preserves live fields on overlap", function()
+		buffer("merge.lua")
+		local path = root .. "/merge.lua"
+		local disk = seed({ [path] = { { line = 2, hitCondition = "5" }, { line = 4, condition = "disk" } } })
+		dap.set_breakpoint("new")
+		vim.api.nvim_win_set_cursor(0, { 4, 0 })
+		dap.set_breakpoint("live")
+		reset()
+		api.setup({ directory = root .. "/store" })
+		vim.api.nvim_exec_autocmds("BufWritePost", { buffer = 0 })
+		assert.same({ { line = 1, condition = "new" }, { line = 2, hitCondition = "5" },
+			{ line = 4, condition = "live" } }, disk.load()[path])
+		assert.matches("keeping live breakpoint fields", table.concat(notices))
+	end)
+
+	it("finishes restore and returns the cursor when a load hook raises", function()
+		local buf = buffer("hook.lua")
+		local path = root .. "/hook.lua"
+		local saved = { { line = 2 }, { line = 4 } }
+		local disk = seed({ [path] = saved })
+		reset()
+		local calls = {}
+		api.setup({ directory = root .. "/store", on_load_breakpoint = function(_, _, line)
+			calls[#calls + 1] = line
+			if line == 2 then error("test hook") end
+		end })
+		api.refresh()
+		assert.is_true(api.save())
+		assert.same({ 2, 4 }, calls)
+		assert.same({ 1, 0 }, vim.api.nvim_win_get_cursor(0))
+		assert.equals(2, #points(buf))
+		assert.same(saved, disk.load()[path])
+	end)
+
+	it("lists, retains, moves and removes unresolved lines individually", function()
+		local buf = buffer("a #.lua")
+		local path, hidden = root .. "/a #.lua", root .. "/z %.lua"
+		local disk = seed({ [path] = { { line = 2 }, { line = 7, condition = "old" }, { line = 8 } },
+			[hidden] = { { line = 1, logMessage = "x={x}" } } })
+		restart()
+		assert.equals(1, #points(buf))
+		assert.is_true(api.toggle())
+		assert.equals(4, #disk.load()[path])
+		vim.cmd.PBList()
+		local qf = vim.fn.getqflist()
+		assert.equals(5, #qf)
+		assert.equals(7, qf[3].lnum)
+		assert.matches("unresolved", qf[3].text)
+		assert.matches("old", qf[3].text)
+		assert.matches("unloaded", qf[5].text)
+		assert.matches("logMessage", qf[5].text)
+		assert.equals(hidden, vim.api.nvim_buf_get_name(qf[5].bufnr))
+		assert.is_false(vim.api.nvim_buf_is_loaded(qf[5].bufnr))
+		vim.cmd.cclose()
+		vim.api.nvim_win_set_cursor(0, { 3, 0 })
+		vim.fn.input = function(opts) return opts.default end
+		vim.cmd("PBEdit 7")
+		vim.cmd("PBRemoveUnresolved 8")
+		assert.same({ { line = 1 }, { line = 2 }, { line = 3, condition = "old" } }, disk.load()[path])
+		assert.equals("x={x}", disk.load()[hidden][1].logMessage)
+	end)
+
+	it("retries unresolved lines when a file grows without resurrecting toggled lines", function()
+		local buf = buffer("grow.lua")
+		local path = root .. "/grow.lua"
+		local disk = seed({ [path] = { { line = 1 }, { line = 6, hitCondition = "2" } } })
+		restart()
+		api.toggle()
+		vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "new line" })
+		vim.api.nvim_exec_autocmds("BufWinEnter", { buffer = buf })
+		assert.equals(1, #points(buf))
+		assert.equals(6, points(buf)[1].line)
+		assert.same({ { line = 6, hitCondition = "2" } }, disk.load()[path])
+	end)
+
+	it("resolves a relative save directory before switching projects", function()
+		buffer("relative.lua")
+		reset()
+		api.setup({ save_dir = "relative-store" })
+		api.toggle()
+		vim.api.nvim_buf_set_lines(0, 0, 0, false, { "moved" })
+		vim.fn.mkdir(root .. "/other")
+		vim.api.nvim_set_current_dir(root .. "/other")
+		local _, owned = api.snapshot()
+		assert.equals(Store.new(root .. "/relative-store", root .. "/other").path, owned)
+		assert.equals(2, Store.new(root .. "/relative-store", root).load()[root .. "/relative.lua"][1].line)
+	end)
+
+	it("skips global scans for unrelated buffer events", function()
+		local buf = buffer("unrelated.lua")
+		local bps = require("dap.breakpoints")
+		local get, list = bps.get, vim.api.nvim_list_bufs
+		local calls = 0
+		local function count() calls = calls + 1 return {} end
+		bps.get, vim.api.nvim_list_bufs = count, count
+		local ok, err = pcall(function()
+			for _, event in ipairs({ "BufReadPost", "BufWinEnter" }) do
+				vim.api.nvim_exec_autocmds(event, { buffer = buf })
+			end
+		end)
+		bps.get, vim.api.nvim_list_bufs = get, list
+		assert(ok, err)
+		assert.equals(0, calls)
+	end)
+
+	it("skips unchanged writes and retries after a transient save failure", function()
+		buffer("noop.lua")
+		local fsync, calls = vim.uv.fs_fsync, 0
+		vim.uv.fs_fsync = function(fd)
+			calls = calls + 1
+			if calls == 1 then return nil, "injected flush failure" end
+			return fsync(fd)
+		end
+		local ok, err = pcall(function()
+			assert.is_true(api.changed())
+			assert.equals(0, calls)
+			assert.is_false(api.toggle())
+			assert.is_true(api.changed())
+			for _ = 1, 10 do assert.is_true(api.changed()) end
+			assert.equals(2, calls)
+		end)
+		vim.uv.fs_fsync = fsync
+		assert(ok, err)
+	end)
+
+	it("edits all fields, supports cancellation, and clears individual fields", function()
+		buffer("edit.lua")
+		local path = root .. "/edit.lua"
+		local public = require("persistent-breakpoints.api")
+		assert.is_true(public.set_breakpoint({ condition = "x", hitCondition = "2", logMessage = "trace" }))
+		local defaults = {}
+		vim.fn.input = function(opts)
+			table.insert(defaults, opts.default)
+			if #defaults == 2 then return "4" end
+			return opts.default
+		end
+		vim.cmd.PBEdit()
+		assert.same({ "x", "2", "trace" }, defaults)
+		assert.same({ line = 1, condition = "x", hitCondition = "4", logMessage = "trace" }, api.snapshot()[path][1])
+		vim.fn.input = function(opts)
+			if opts.default == "4" then return opts.cancelreturn end
+			return ""
+		end
+		vim.cmd.PBEdit()
+		assert.equals("x", api.snapshot()[path][1].condition)
+		vim.fn.input = function(opts) return opts.default == "trace" and "" or opts.default end
+		vim.cmd.PBEdit()
+		assert.same({ line = 1, condition = "x", hitCondition = "4" }, api.snapshot()[path][1])
+	end)
+
+	it("previews added, removed and changed breakpoints without accepting a stale baseline", function()
+		local buf = buffer("compare.lua")
+		local path = root .. "/compare.lua"
+		api.toggle()
+		vim.api.nvim_win_set_cursor(0, { 3, 0 })
+		api.toggle()
+		local disk = seed({ [path] = { { line = 1, condition = "winner" }, { line = 2 } } })
+		vim.cmd.PBDiff()
+		local qf = vim.fn.getqflist()
+		assert.equals(3, #qf)
+		assert.equals(buf, qf[1].bufnr)
+		assert.equals('disk: condition="winner" | memory: breakpoint', qf[1].text)
+		assert.equals("disk: breakpoint | memory: (absent)", qf[2].text)
+		assert.equals("disk: (absent) | memory: breakpoint", qf[3].text)
+		vim.cmd.cclose()
+		assert.is_false(api.toggle())
+		assert.equals("winner", disk.load()[path][1].condition)
+	end)
+
 	it("switches project stores and restores the old project's breakpoints", function()
 		local buf = buffer("a.cpp")
 		api.toggle()
