@@ -1,6 +1,8 @@
 -- Own persistence, not debugger behavior. Public set/clear APIs notify adapters.
 local Store = require("persistent-breakpoints.store")
 local M = {}
+-- data retains the entire owned project, including unloaded files. tracked maps
+-- each participating buffer to its last captured path so a rename moves its entry.
 local store, data, tracked, dirty, directory
 local pending = {} -- Saved points that could not be placed, keyed by buffer.
 local notices = {}
@@ -48,6 +50,8 @@ local function capture()
 		local name = filename(buf)
 		if name and vim.api.nvim_buf_is_loaded(buf) then
 			local points = all[buf] or {}
+			-- DAP only reports placed signs. Carry unresolved lines into the snapshot
+			-- until restore succeeds or a live breakpoint takes over that line.
 			if pending[buf] and next(pending[buf]) then
 				local live = by_line(points)
 				for line, bp in pairs(pending[buf]) do
@@ -145,6 +149,8 @@ local function apply_buffer(buf)
 end
 
 local function apply(buf)
+	-- Entering another buffer to place a sign can trigger our own autocommands.
+	-- A nested refresh or save would see a partially restored project.
 	applying = true
 	local ok, err = pcall(function()
 		if buf then
@@ -177,6 +183,8 @@ local function refresh(buf)
 	if store and not M.save() then
 		return false
 	end
+	-- Read the destination before clearing DAP. If the new store is unreadable,
+	-- the current project can keep its signs and ownership.
 	local candidate = Store.new(directory, cwd)
 	local loaded, err = candidate.load()
 	if not loaded then
@@ -223,6 +231,7 @@ function M.clear()
 	if not store then
 		M.setup()
 	end
+	-- Commit the empty map first so a rejected clear leaves live signs intact.
 	local ok, err = store.save({})
 	if not ok then
 		warn(err .. "; clear cancelled")

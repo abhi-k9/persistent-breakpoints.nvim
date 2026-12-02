@@ -1,0 +1,126 @@
+*persistent-breakpoints.txt*    Save nvim-dap breakpoints between sessions
+
+                                                      *persistent-breakpoints*
+Setup and project selection                     |persistent-breakpoints-setup|
+Commands                                     |persistent-breakpoints-commands|
+Lua API                                           |persistent-breakpoints-api|
+
+==============================================================================
+Setup                                           *persistent-breakpoints-setup*
+
+Install this plugin and nvim-dap on Neovim 0.12 or later. Call setup once,
+before using the commands or API. Both options below are optional. >lua
+
+    require("persistent-breakpoints").setup({
+      save_dir = vim.fn.stdpath("data") .. "/nvim_checkpoints",
+      on_load_breakpoint = function(fields, bufnr, line)
+        -- Called after a saved breakpoint is placed in this buffer.
+        -- fields.condition, fields.hit_condition and fields.log_message
+        -- contain the saved strings when present.
+      end,
+    })
+<
+A relative save_dir is resolved at setup. The effective working directory
+(see |:pwd|) selects the project, including a window- or tab-local directory.
+Setup restores breakpoints in loaded files. Other files are restored as they
+load. A directory change during debugging is deferred until the session ends.
+Breakpoint changes made in the meantime still belong to the original project.
+
+==============================================================================
+Commands                                     *persistent-breakpoints-commands*
+
+:PBToggleBreakpoint                                      *:PBToggleBreakpoint*
+        Add or remove a breakpoint on the cursor line and save the change.
+
+:PBSetConditionalBreakpoint                      *:PBSetConditionalBreakpoint*
+:PBSetLogPoint                                                *:PBSetLogPoint*
+        Prompt for a condition or a log message at the cursor. An empty answer
+        cancels. Use |:PBEdit| to enter a hit count. Supported expressions and
+        log-message syntax depend on your debug adapter.
+
+:PBEdit [saved-line]                                                 *:PBEdit*
+        Edit the condition, hit count, and log message at the cursor. Prompts
+        start with the existing values. Delete text to clear a field, or leave
+        all three empty for an ordinary breakpoint. Escape cancels the edit.
+        Supply an unresolved line number from this file to use its saved fields
+        and move it to the cursor. Accepting replaces any breakpoint there.
+
+:PBList                                                              *:PBList*
+        List project breakpoints in quickfix, sorted by filename and line.
+        Press Enter on an entry to jump. [unloaded] means the file is closed
+        or its buffer is unloaded. [unresolved] means the plugin could not
+        place that breakpoint, for example because the saved line is past the
+        end of the file. Later refreshes retry unresolved entries.
+
+:PBRemoveUnresolved {saved-line}                         *:PBRemoveUnresolved*
+        Drop that unresolved line from the current file's saved breakpoints.
+
+:PBClearAllBreakpoints                                *:PBClearAllBreakpoints*
+        Save an empty project store, then clear live DAP breakpoints. If the
+        save fails, live breakpoints stay active.
+
+:PBDiff                                                              *:PBDiff*
+        Compare the project's store on disk with this editor's snapshot,
+        including unloaded files. Changed lines appear in quickfix with both
+        values. Inspecting differences preserves conflict detection.
+
+:PBExport {new-file}                                               *:PBExport*
+        Write this editor's snapshot as a JSON file-to-breakpoints map. Choose
+        an unused name in an existing directory. Escape spaces with a backslash.
+        After a rejected save, export before quitting. Compare the export with
+        the winning store's breakpoints field to reconcile the changes.
+
+:PBLoad                                                              *:PBLoad*
+:PBReload                                                          *:PBReload*
+:PBStore                                                            *:PBStore*
+        Deprecated commands for load_breakpoints(), reload_breakpoints(), and
+        store_breakpoints(). Setup handles ordinary loading and saving.
+
+==============================================================================
+Lua API                                           *persistent-breakpoints-api*
+
+Use require("persistent-breakpoints.api") for mappings and integrations. >lua
+
+    local bp = require("persistent-breakpoints.api")
+    bp.set_breakpoint({ condition = "x > 0", hitCondition = "5" })
+<
+set_breakpoint(fields) replaces all fields at the cursor. The optional keys
+condition, hitCondition, and logMessage take strings. Omitted keys are cleared.
+Pass {} to set an ordinary breakpoint. The on_load_breakpoint callback uses
+the snake_case field names shown in |persistent-breakpoints-setup|.
+
+toggle_breakpoint(), set_conditional_breakpoint(), set_log_point(),
+edit_breakpoint([saved_line]), remove_unresolved(saved_line), and
+clear_all_breakpoints() perform the corresponding command actions above.
+
+breakpoints_changed_in_current_buffer()
+        Call after changing breakpoints directly through DAP to start tracking
+        the current file and save its live breakpoints. Writes, unloads, and
+        editor exit capture subsequent changes in tracked files.
+
+store_breakpoints([clear])
+        Include buffers with live DAP breakpoints and save the project. With
+        clear set to true, perform the same clear as |:PBClearAllBreakpoints|.
+        A false return indicates that the operation failed.
+
+load_breakpoints()
+        Reconcile the effective working directory and apply pending entries to
+        loaded files. Within the same project this uses the in-memory snapshot.
+
+reload_breakpoints()
+        Save pending changes before rereading the owned store and restoring
+        loaded files. An active debug session or failed save prevents reload.
+
+snapshot()
+        Return a copy of the current file-to-breakpoints map and the owned
+        store filename. Each absolute filename maps to entries with a one-based
+        line and optional condition, hitCondition, and logMessage strings. >lua
+
+            local points, path = require("persistent-breakpoints.api").snapshot()
+            print(path, vim.inspect(points))
+<
+list_breakpoints(), diff_breakpoints(), export_snapshot(path)
+        Lua equivalents of |:PBList|, |:PBDiff|, and |:PBExport|. An export
+        error raises a Lua error, so a caller can catch it with pcall().
+
+ vim:tw=78:ts=8:noet:ft=help:norl:

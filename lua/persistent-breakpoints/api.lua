@@ -24,6 +24,7 @@ function M.edit_breakpoint(source_line)
 		end
 	end
 	current = current or {}
+	-- Stage all three answers before changing DAP so Escape cancels the whole edit.
 	local fields = {}
 	local cancel = string.char(27)
 	for _, field in ipairs({ { "condition", "Condition" }, { "hitCondition", "Hit count" }, { "logMessage", "Log message" } }) do

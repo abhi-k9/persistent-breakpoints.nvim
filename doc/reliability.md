@@ -1,13 +1,12 @@
 # Reliable breakpoint persistence
 
-The config uses the maintained `abhi-k9/persistent-breakpoints.nvim` fork. F9 / `<leader>db`, conditional and hit-count
-`<leader>dB`, logpoint `<leader>dP`, listing `<leader>dx`, and clearing
-`<leader>dX` keep their meanings. Both conditional prompts empty cancels;
-an empty logpoint prompt cancels.
+For installation, a first breakpoint, and an example key mapping, see the
+[quick start](../README.md). For the command and Lua API reference inside
+Neovim, run `:help persistent-breakpoints`.
 
 ## Audit decision and fork assessment
 
-The evaluated persistent-breakpoints pin was
+The original audit evaluated the upstream persistent-breakpoints revision
 `d1656221836207787b8a7969cc2dc72668c4742a`, also the main head returned by GitHub
 during this audit. Upstream was unarchived; its latest commit (2025-03-22)
 addresses session loading. No open PRs were returned. Open issues included #28
@@ -33,10 +32,10 @@ boundary with nvim-dap and the storage/lifecycle regression suites.
 
 ## Lifecycle and debugger contract
 
-The persistence plugin and DAP load on BufReadPost. Setup reads the cwd store once and restores loaded files. BufReadPost and
-BufWinEnter reconcile the affected buffer. SessionLoadPost checks all loaded buffers; auto-session also refreshes
-after scope restores hidden buffers. JSON filenames never cause files to open,
-and JSON is never executed. Repeated events do not reload an unchanged project.
+Setup reads the working directory's store and restores breakpoints in loaded
+files. BufReadPost and BufWinEnter reconcile the affected buffer. SessionLoadPost
+checks all loaded buffers. Restoration waits for Neovim to load a file, and
+repeated events reuse the in-memory state for the current project.
 
 Mapped changes save immediately. Writes, unload and exit capture moved lines and
 renamed loaded buffers in tracked files; unchanged state produces no disk write.
@@ -51,8 +50,8 @@ No adapter-specific persistence logic is involved. C/C++, Rust, Python, Bash and
 other adapters receive the same fields; support for conditional/hit/log features
 still depends on the adapter.
 
-The effective cwd, including local cwd, owns the store; Scoper and launch roots
-do not redefine it. Realpath canonicalizes existing roots, without globally
+The effective working directory, including a window- or tab-local directory,
+owns the store. Realpath canonicalizes existing roots, without globally
 lowercasing case-sensitive volumes. Aliases realpath cannot unify may produce
 separate stores. Windows drive/UNC and unusual filenames never enter shell
 commands; relative persisted filenames and NUL are rejected.
@@ -101,6 +100,12 @@ markers when projects had colliding names. Other cwd aliases and custom legacy
 `save_dir` overrides require manual review; no speculative scan imports other
 projects. The plugin retains `setup({save_dir = ...})` for custom storage. A relative directory is resolved against the effective cwd at setup. Update old
 Lazy overrides to the fork owner; do not install both repositories. Do not mix old/new editors during migration.
+
+When updating an older configuration, remove `load_breakpoints_event` and
+`always_reload`. Setup registers the restore events automatically. The old
+`perf_record` and `print_perf_data` functions and the internal `utils`,
+`inmemory`, and `config` modules have been retired. Use
+`persistent-breakpoints.api` for integrations.
 
 For rollback, close editors, back up the checkpoint directory, restore the
 previous config/lockfile and run `:Lazy restore`. Legacy originals remain usable.
@@ -156,7 +161,7 @@ the export with the winning store's `breakpoints` field and reconcile manually.
 
 Corrupt files are not automatically deleted or replaced by empty maps: back up,
 repair JSON or restore a reviewed backup. Deleting versioned files can expose
-older legacy state again; use `<leader>dX` to clear the owned project's state.
+older legacy state again. Use `:PBClearAllBreakpoints` to clear the owned project's state.
 
 Interrupted writers may leave `.lock` / `.tmp-*` siblings. They are never stolen
 or imported automatically. Stop all relevant editors, back up and inspect the
@@ -170,20 +175,14 @@ Tests use temporary directories, never real user stores. Storage coverage includ
 all fields, first run/clear, migration preservation, malformed/truncated JSON,
 schema/path validation, Unicode/drive/UNC paths, injected permissions and I/O
 failures, partial writes, symlinks, stale writers and stale locks. Lifecycle tests
-use real DAP signs/setters for mapped prompts/F9, restart-like reinitialization,
+use real DAP signs/setters for breakpoint edits, restart-like reinitialization,
 late/session loads, multiple files, renames, switches, clear and adapter notification.
 
-Validation here uses Linux/Neovim 0.12.6. The recovery test runs two concurrent
-headless editors and checks the winning store from a fresh third process. Native Windows/macOS, network
-shares, power-cut durability and live debuggees across every adapter are not
-certified. Full process restart and actual auto-session restoration remain useful
-native manual checks. CI gets fast ordinary specs, no new matrix or debugger
-downloads.
-
-Related pins: nvim-dap `cfa2d58f4537aca6ca83e2de1a0d9f1491121264` (also current
-upstream head queried), auto-session `02a5588f677970a9bc784115c62bef9e5855499b`,
-and the existing DAP UI fork revision in `lazy-lock.json`. Adapter definitions
-and launch configuration are unchanged.
+The original audit used Linux, Neovim 0.12.6, and nvim-dap revision
+`cfa2d58f4537aca6ca83e2de1a0d9f1491121264`. The recovery test runs two
+concurrent headless editors and checks the winning store from a fresh third
+process. Native Windows/macOS filesystems, network shares, power-loss behavior,
+and live debuggees require separate validation.
 
 ## Sources
 
