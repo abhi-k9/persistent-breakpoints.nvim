@@ -95,6 +95,8 @@ function M.new(directory, cwd)
 	assert(absolute(root), "project root must be absolute")
 	local legacy = cwd:gsub(vim.fn.has("win32") == 1 and "[:/\\]" or "/", "_")
 	local self = { root = root, path = directory .. "/v1-" .. vim.fn.sha256(root) .. ".json" }
+	-- Remember the exact bytes from load or the last verified save. A missing
+	-- versioned store also needs a legacy baseline until migration completes.
 	local baseline, legacy_baseline, loaded = nil, nil, false
 
 	local function read_current()
@@ -110,6 +112,7 @@ function M.new(directory, cwd)
 		return old and M.validate(vim.json.decode(old)) or {}, nil, old
 	end
 
+	-- Conflict previews need fresh disk data without accepting it as our baseline.
 	function self.peek()
 		local ok, data, raw, old = pcall(read_current)
 		if not ok then
@@ -139,6 +142,8 @@ function M.new(directory, cwd)
 				vim.fn.mkdir(directory, "p", 448)
 			end
 			assert((uv.fs_lstat(directory) or {}).type == "directory", "store directory must not be a symlink")
+			-- Hold the lock from the stale-writer check through rename and readback.
+			-- Otherwise two editors could both validate against the same old bytes.
 			lock = assert(uv.fs_open(self.path .. ".lock", "wx", 384))
 			assert(
 				read(self.path) == baseline,

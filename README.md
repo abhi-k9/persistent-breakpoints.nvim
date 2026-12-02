@@ -1,59 +1,70 @@
-# Persistent breakpoints: maintenance fork
+# persistent-breakpoints.nvim
 
-Persists nvim-dap breakpoints per canonical working directory. Requires Neovim
-0.12+ and nvim-dap. This fork preserves ordinary, conditional, hit-count and
-logpoint fields with validated, atomic storage and conflict detection.
+Keep nvim-dap breakpoints between Neovim sessions. This maintenance fork saves
+ordinary breakpoints, conditions, hit counts, and log messages per working
+directory. Reopen a file from the same project directory to restore its
+breakpoints. You can list the whole project's breakpoints before opening a file.
+
+## Install and configure
+
+Requires Neovim 0.12+ and [nvim-dap](https://github.com/mfussenegger/nvim-dap).
+With lazy.nvim, add this plugin spec:
 
 ```lua
-require("persistent-breakpoints").setup({
-  save_dir = vim.fn.stdpath("data") .. "/nvim_checkpoints",
-})
+{
+  "abhi-k9/persistent-breakpoints.nvim",
+  dependencies = { "mfussenegger/nvim-dap" },
+  opts = {},
+}
 ```
 
-The public API remains `persistent-breakpoints.api`: `toggle_breakpoint`,
-`set_conditional_breakpoint`, `set_log_point`, `clear_all_breakpoints`,
-`breakpoints_changed_in_current_buffer`, `store_breakpoints`,
-`load_breakpoints`, and `reload_breakpoints`. Operations return save success
-where relevant. `snapshot()` returns a recovery map and owned store filename.
-`on_load_breakpoint` is supported. Loading follows BufReadPost, BufWinEnter,
-SessionLoadPost and DirChanged automatically; legacy `load_breakpoints_event`
-and `always_reload` options are no longer needed. `perf_record`/`print_perf_data`
-and internal utils/inmemory/config modules are retired.
+With another plugin manager, install both plugins and call
+`require("persistent-breakpoints").setup({})` in your Neovim config. To change
+the storage location, pass `save_dir` in the setup options. The default is
+`vim.fn.stdpath("data") .. "/nvim_checkpoints"`.
 
-## Working with saved breakpoints
+## Try it
 
-| Command | Action |
+1. Start Neovim in your project directory and open a source file.
+2. Place the cursor on a line and run `:PBToggleBreakpoint`. The plugin saves
+   the breakpoint immediately. Run the command again to remove it.
+3. Quit, start Neovim from the same directory, and run `:PBList`. Press
+   Enter on a quickfix entry to open the file at its breakpoint.
+
+To use F9 for toggling, add this optional mapping to your config:
+
+```lua
+vim.keymap.set("n", "<F9>", "<cmd>PBToggleBreakpoint<CR>", { desc = "Toggle saved breakpoint" })
+```
+
+## Work with breakpoints
+
+| To… | Run |
 | --- | --- |
-| `:PBList` | Open the project's breakpoints in quickfix, sorted by file and line. Entries show all configured fields and mark unloaded files or unresolved lines. Press Enter to jump. |
-| `:PBEdit` | Create or edit the breakpoint at the cursor. Each prompt starts with its current value. Clear a field by deleting its text. Escape cancels the entire edit. |
-| `:PBEdit {saved-line}` | Move an unresolved breakpoint from that line in the current file to the cursor. The prompts start with the saved fields. Accepting them replaces any breakpoint at the cursor. |
-| `:PBRemoveUnresolved {saved-line}` | Remove one unresolved breakpoint from the current file. |
-| `:PBDiff` | Preview differences between the saved project and this editor in quickfix. Each changed line shows its disk and memory values. Use `:PBExport {new-file}` to keep a recovery copy. |
+| Set a condition or log message at the cursor | `:PBSetConditionalBreakpoint` or `:PBSetLogPoint` |
+| Create or edit a breakpoint, including its hit count | `:PBEdit`. Delete a field's text to clear it. Press Escape to cancel the edit. |
+| Find a breakpoint in any file in the project | `:PBList`. An unloaded file gets its breakpoints when you open it. |
+| Move a saved breakpoint that the plugin couldn't place | In its file, put the cursor on the desired line and run `:PBEdit {saved-line}`. |
+| Remove one unresolved breakpoint | `:PBRemoveUnresolved {saved-line}` in its file |
+| Clear all breakpoints in the current project | `:PBClearAllBreakpoints` |
 
-To replace all fields at the cursor from a mapping, call the Lua setter. Omitted
-fields are cleared. An empty table sets an ordinary breakpoint.
+If a save reports that another editor changed the store, keep the editor with
+the rejected save open. Run `:PBDiff` to inspect the differences, then
+`:PBExport {new-file}` to save its pending breakpoints before quitting. For
+example, `:PBExport second-editor.json` creates a recovery file in the working
+directory. Compare it with the winning store's `breakpoints` map to reconcile
+the changes.
 
-```lua
-require("persistent-breakpoints.api").set_breakpoint({
-  condition = "x > 0",
-  hitCondition = "5",
-  logMessage = "x={x}",
-})
-```
+See `:help persistent-breakpoints` for commands, setup options, and Lua API
+examples. For storage details and upgrades, see the
+[reliability and migration guide](doc/reliability.md).
 
-See [reliability, migration and recovery](doc/reliability.md) before upgrading.
-Original legacy stores are retained, never overwritten. Conflicts require review;
-run `:PBExport <file>` in the rejected editor before closing to save its breakpoint
-map to a new JSON file. No background polling or tool
-installation occurs.
+## Run the tests
 
-Tests use temporary directories and installed dependencies:
+From the repository root, point the runner at local checkouts of plenary.nvim
+and nvim-dap. The suites use temporary stores.
 
 ```sh
 PLENARY_PATH=/path/to/plenary.nvim DAP_PATH=/path/to/nvim-dap \
   nvim --headless --noplugin -u NONE -l tests/run.lua
 ```
-
-The lifecycle suite uses real DAP signs and controlled adapter boundaries.
-Native Windows/macOS filesystem and live debuggee validation remain manual.
-Upstream's MIT license remains in LICENSE.
