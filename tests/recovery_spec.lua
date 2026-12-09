@@ -1,3 +1,5 @@
+-- Separate Neovim processes share a store but keep independent signs and save
+-- baselines. Synchronous RPC fixes the order of their edits without sleeps.
 describe("stale editor recovery", function()
 	it("retains the losing snapshot across rejection and preserves the winner on exit", function()
 		local root = vim.fn.tempname() .. " project"
@@ -34,6 +36,8 @@ describe("stale editor recovery", function()
 				vim.cmd.edit(live)
 				assert(api.toggle_breakpoint())
 			]], vim.fn.fnameescape(unloaded), vim.fn.fnameescape(live))
+			-- Start the second editor before the winner's final save. It knows
+			-- about both files, but only opens the file it will edit.
 			local loser = start()
 			run(loser, "vim.cmd.edit(...)", vim.fn.fnameescape(live))
 			run(winner, [[
@@ -42,6 +46,8 @@ describe("stale editor recovery", function()
 			]])
 			local winning, store = unpack(run(winner, "return { api.snapshot() }"))
 			local bytes = vim.fn.readblob(store)
+			-- Move the signs after the rejected save. Export must capture their
+			-- new positions as well as the unopened file's saved breakpoint.
 			run(loser, [[
 				for line, fields in ipairs({ { "x > 0" }, { nil, "5" }, { nil, nil, "x={x}" } }) do
 					vim.api.nvim_win_set_cursor(0, { line + 1, 0 })
@@ -69,6 +75,8 @@ describe("stale editor recovery", function()
 			assert.same(recovered, vim.json.decode(vim.fn.readfile(export)[1]))
 			assert.is_false(export_to(export))
 			assert.same(recovered, run(loser, "return (api.snapshot())"))
+			-- Exit runs VimLeavePre in the losing editor. Compare bytes and
+			-- reopen in a third process to check what the next user would see.
 			vim.rpcnotify(loser, "nvim_command", "qa!")
 			assert.equals(0, vim.fn.jobwait({ loser }, 5000)[1])
 			assert.same(recovered, vim.json.decode(vim.fn.readfile(export)[1]))

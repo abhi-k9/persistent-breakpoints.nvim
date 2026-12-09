@@ -59,12 +59,46 @@ See `:help persistent-breakpoints` for commands, setup options, and Lua API
 examples. For storage details and upgrades, see the
 [reliability and migration guide](doc/reliability.md).
 
+## Find your way around the code
+
+Follow one `:PBToggleBreakpoint` from the cursor to disk and back.
+
+1. Neovim registers the command in [the Vimscript entry point](plugin/persistent-breakpoints.vim).
+   It calls `toggle_breakpoint()` in the [public Lua API](lua/persistent-breakpoints/api.lua).
+   Keymaps and integrations use that same function.
+2. In [core.lua](lua/persistent-breakpoints/core.lua), `toggle()` asks nvim-dap
+   to change the live breakpoint. `changed()` starts tracking the current
+   buffer. `save()` captures the current sign positions while retaining saved
+   breakpoints for files that are still closed.
+3. In [store.lua](lua/persistent-breakpoints/store.lua), `save()` checks that
+   the breakpoint store still matches the bytes this editor last loaded or saved.
+   It holds a lock through that check and the replacement, so a second editor
+   with an older snapshot can detect the conflict.
+4. On the next launch, [setup](lua/persistent-breakpoints/init.lua) calls
+   `core.setup()`. It reads the project store and calls `apply_buffer()` for
+   loaded files. Buffer events retry saved lines as files open. To see how
+   `:PBList` and `:PBDiff` present those snapshots, read
+   [views.lua](lua/persistent-breakpoints/views.lua).
+
 ## Run the tests
 
-From the repository root, point the runner at local checkouts of plenary.nvim
-and nvim-dap. The suites use temporary stores.
+From the repository root, set `PLENARY_PATH` and `DAP_PATH` to the absolute
+paths of your local dependency checkouts. To get fresh copies in a temporary
+directory, run these commands in the same shell as the tests.
 
 ```sh
-PLENARY_PATH=/path/to/plenary.nvim DAP_PATH=/path/to/nvim-dap \
-  nvim --headless --noplugin -u NONE -l tests/run.lua
+deps=$(mktemp -d)
+git clone --depth 1 https://github.com/nvim-lua/plenary.nvim.git "$deps/plenary.nvim"
+git clone --depth 1 https://github.com/mfussenegger/nvim-dap.git "$deps/nvim-dap"
+export PLENARY_PATH="$deps/plenary.nvim" DAP_PATH="$deps/nvim-dap"
 ```
+
+Run all three suites with Neovim 0.12 or later. Each uses a temporary store.
+
+```sh
+nvim --headless --noplugin -u NONE -l tests/run.lua
+```
+
+- For persistence and file errors, start with [store_spec.lua](tests/store_spec.lua).
+- For commands, sign movement, and restore events, start with [lifecycle_spec.lua](tests/lifecycle_spec.lua).
+- For a conflict between two editors and recovery on restart, start with [recovery_spec.lua](tests/recovery_spec.lua).

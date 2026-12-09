@@ -1,3 +1,5 @@
+-- Test the on-disk format and save protocol with real files in a temporary
+-- directory. Fresh Store instances model editors with independent baselines.
 describe("breakpoint storage", function()
 	local Store = require("persistent-breakpoints.store")
 	local root, dir, store, originals
@@ -21,10 +23,14 @@ describe("breakpoint storage", function()
 		vim.fn.delete(root, "rf")
 	end)
 	local function fault(key, callback)
+		-- Replace one libuv operation so the test can fail at a specific stage
+		-- of saving. after_each restores it even if an assertion fails.
 		originals[key] = vim.uv[key]
 		vim.uv[key] = callback
 	end
 	local function raw()
+		-- Compare the stored text so re-encoding equivalent JSON still counts
+		-- as a change when testing a rejected write.
 		return table.concat(vim.fn.readfile(store.path), "\n")
 	end
 	local function seed()

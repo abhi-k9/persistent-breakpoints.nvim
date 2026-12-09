@@ -1,15 +1,21 @@
--- Own persistence, not debugger behavior. Public set/clear APIs notify adapters.
+-- Synchronize one project's saved breakpoints with nvim-dap. DAP owns live
+-- signs and notifies adapters through its public set, toggle, and clear calls.
 local Store = require("persistent-breakpoints.store")
 local M = {}
--- data retains the entire owned project, including unloaded files. tracked maps
--- each participating buffer to its last captured path so a rename moves its entry.
+
+-- data maps each project file's path to its list, including unloaded files.
+-- tracked[buf] is the last path captured for a participating buffer. dirty
+-- stays set after a failed save so the next save can retry the same changes.
 local store, data, tracked, dirty, directory
-local pending = {} -- Saved points that could not be placed, keyed by buffer.
+-- pending[buf][line] holds a saved record until restore or an explicit edit
+-- resolves it. Repeated buffer events retry only the entries still here.
+local pending = {}
 local notices = {}
 local applying = false
 local settings = {}
 
 local function warn(message)
+	-- Buffer events can encounter the same conflict many times before a save succeeds.
 	if notices[message] then
 		return
 	end
@@ -29,6 +35,8 @@ local function active()
 end
 
 local function filename(buf)
+	-- A store key must outlive the buffer. Scratch, terminal and unnamed
+	-- buffers have no ordinary file path to restore in a later session.
 	if not vim.api.nvim_buf_is_valid(buf) or vim.bo[buf].buftype ~= "" then
 		return nil
 	end
@@ -45,6 +53,8 @@ local function by_line(points)
 end
 
 local function capture()
+	-- DAP signs follow text edits. Read their current positions, updating only
+	-- participating buffers so unloaded files retain their last saved entries.
 	local all = snapshot()
 	for buf, old in pairs(tracked) do
 		local name = filename(buf)
@@ -82,6 +92,8 @@ function M.save()
 		return true
 	end
 	local ok, err = store.save(data)
+	-- A false result reports a persistence failure. The DAP edit is already
+	-- live, and data still holds the snapshot for a retry or recovery export.
 	if ok then
 		dirty, notices = false, {}
 	else
@@ -91,9 +103,13 @@ function M.save()
 end
 
 local function place(buf, bp)
+	-- The public setter targets the cursor in the current buffer. apply_buffer
+	-- supplies that context and restores the user's cursor after the batch.
 	vim.api.nvim_win_set_cursor(0, { bp.line, 0 })
 	require("dap").set_breakpoint(bp.condition, bp.hitCondition, bp.logMessage)
 	if settings.on_load_breakpoint then
+		-- The user hook takes the original snake_case field names. A hook error
+		-- is reported separately because DAP has already placed the breakpoint.
 		local ok, err = pcall(settings.on_load_breakpoint,
 			{ condition = bp.condition, hit_condition = bp.hitCondition, log_message = bp.logMessage }, buf, bp.line)
 		if not ok then
@@ -108,6 +124,8 @@ local function apply_buffer(buf)
 		return
 	end
 	if not tracked[buf] then
+		-- Seed pending once per buffer. Reseeding on BufWinEnter could restore
+		-- a live breakpoint removed since the last capture.
 		if not data[name] then
 			return
 		end
@@ -127,6 +145,8 @@ local function apply_buffer(buf)
 		for _, line in ipairs(lines) do
 			local bp = remaining[line]
 			local existing = live[line]
+			-- A live point wins a collision. Leave an out-of-range or failed
+			-- placement in remaining so a later refresh can try that line again.
 			if existing then
 				if existing.condition ~= bp.condition or existing.hitCondition ~= bp.hitCondition
 					or existing.logMessage ~= bp.logMessage then
@@ -173,10 +193,14 @@ local function refresh(buf)
 	end
 	local cwd = vim.fn.getcwd()
 	if store and store.root == Store.identity(cwd) then
+		-- The same project can restore directly from memory, even when a
+		-- conflict has prevented the latest edits from reaching disk.
 		apply(buf)
 		return true
 	end
 	if store and active() then
+		-- Switching clears DAP's breakpoints. Keep the current project as the
+		-- owner while an adapter may still be using those breakpoints.
 		warn("project switch deferred while debugging; breakpoints still belong to " .. store.root)
 		return false
 	end
@@ -192,6 +216,8 @@ local function refresh(buf)
 		if store then
 			return false
 		end
+		-- On first setup DAP can still operate with an empty snapshot.
+		-- The failed load keeps this store from overwriting unreadable bytes.
 		loaded = {}
 	end
 	if store then
@@ -215,6 +241,8 @@ function M.changed()
 	if not name then
 		return false
 	end
+	-- A mapped edit or an explicit call from a DAP integration opts this
+	-- buffer into capture, even if its last breakpoint has just been removed.
 	tracked[buf] = tracked[buf] or name
 	return M.save()
 end
@@ -268,6 +296,7 @@ function M.store_all(clear)
 	if not store then
 		M.setup()
 	end
+	-- This explicit save also adopts buffers changed directly through DAP.
 	for buf in pairs(snapshot()) do
 		local name = filename(buf)
 		if name then
@@ -282,6 +311,8 @@ function M.snapshot()
 		M.setup()
 	end
 	capture()
+	-- Callers can edit their copy of the project map without changing the
+	-- snapshot used by the next save.
 	return vim.deepcopy(data), store.path
 end
 
@@ -322,6 +353,8 @@ function M.set_breakpoint(fields, source_line)
 	end
 	require("dap").set_breakpoint(fields.condition, fields.hitCondition, fields.logMessage)
 	if source_line then
+		-- Moving an unresolved entry consumes the old line only after DAP has
+		-- accepted the setter call at the cursor.
 		pending[buf][source_line] = nil
 	end
 	return M.changed()
@@ -333,6 +366,8 @@ function M.setup(opts)
 	end
 	settings = opts or {}
 	local configured = settings.save_dir or settings.directory or vim.fn.stdpath("data") .. "/nvim_checkpoints"
+	-- Resolve the storage directory once. Later cwd changes select a project
+	-- within that directory even when the user supplied a relative save_dir.
 	directory = vim.fs.normalize(vim.fn.fnamemodify(configured, ":p"), { expand_env = false })
 	M.refresh()
 	local group = vim.api.nvim_create_augroup("persistent_breakpoints", { clear = true })
@@ -340,6 +375,7 @@ function M.setup(opts)
 		group = group,
 		callback = function(ev)
 			if ev.event == "BufReadPost" or ev.event == "BufWinEnter" then
+				-- In the same project a buffer event only needs to reconcile ev.buf.
 				refresh(ev.buf)
 			else
 				refresh()
@@ -351,12 +387,15 @@ function M.setup(opts)
 		callback = function(ev)
 			M.save()
 			if ev.event == "BufUnload" then
+				-- Capture while signs are still available, then release the buffer
+				-- number. Its file remains in data for the next load.
 				tracked[ev.buf], pending[ev.buf] = nil, nil
 			end
 		end,
 	})
 	for _, event in ipairs({ "event_terminated", "event_exited", "disconnect" }) do
 		require("dap").listeners.after[event].persistent_breakpoints = function()
+			-- Recheck a deferred cwd switch after DAP's event handler returns.
 			vim.schedule(M.refresh)
 		end
 	end

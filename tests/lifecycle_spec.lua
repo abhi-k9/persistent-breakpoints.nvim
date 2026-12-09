@@ -1,3 +1,5 @@
+-- Exercise Neovim events with real nvim-dap signs. Each example owns a
+-- temporary project and store so cursor moves, buffer names and cwd are real.
 describe("persistent breakpoint lifecycle", function()
 	local dap = require("dap")
 	local Store = require("persistent-breakpoints.store")
@@ -11,6 +13,8 @@ describe("persistent breakpoint lifecycle", function()
 		return buf
 	end
 	local function reset()
+		-- Lua caches require() results. Drop the modules that hold the project
+		-- state or a reference to it so the next setup reads the fixture's store.
 		pcall(vim.api.nvim_del_augroup_by_name, "persistent_breakpoints")
 		package.loaded["persistent-breakpoints.core"] = nil
 		api = require("persistent-breakpoints.core")
@@ -54,6 +58,8 @@ describe("persistent breakpoint lifecycle", function()
 		return require("dap.breakpoints").get()[buf] or {}
 	end
 	local function restart()
+		-- Keep the buffers and disk contents across setup, but clear live signs
+		-- so assertions observe what the plugin actually restored.
 		dap.clear_breakpoints()
 		reset()
 		api.setup({ directory = root .. "/store" })
@@ -129,6 +135,7 @@ describe("persistent breakpoint lifecycle", function()
 		assert.equals(1, #points(buf))
 	end)
 	local function seed(map)
+		-- A separate store object has its own save baseline, like another editor.
 		local disk = Store.new(root .. "/store", root)
 		assert(disk.load())
 		assert(disk.save(map))
@@ -228,6 +235,7 @@ describe("persistent breakpoint lifecycle", function()
 		local bps = require("dap.breakpoints")
 		local get, list = bps.get, vim.api.nvim_list_bufs
 		local calls = 0
+		-- Count both possible scans. An unrelated buffer should trigger neither.
 		local function count() calls = calls + 1 return {} end
 		bps.get, vim.api.nvim_list_bufs = count, count
 		local ok, err = pcall(function()
@@ -317,6 +325,8 @@ describe("persistent breakpoint lifecycle", function()
 		local buf = buffer("a.cpp")
 		api.toggle()
 		local requests = {}
+		-- DAP's public setters broadcast to sessions. A recording session lets
+		-- the test observe those calls without starting a debug adapter.
 		dap.sessions()[98765] = {
 			children = {},
 			set_breakpoints = function(_, bps)
