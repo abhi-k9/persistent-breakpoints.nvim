@@ -1,7 +1,10 @@
+-- Build quickfix entries from project snapshots so closed files can appear
+-- alongside live breakpoints. Their filenames and line numbers are jump targets.
 local core = require("persistent-breakpoints.core")
 local M = {}
 
 local function describe(bp)
+	-- JSON quoting keeps a condition or log message with newlines on one row.
 	local parts = {}
 	for _, key in ipairs({ "condition", "hitCondition", "logMessage" }) do
 		if bp[key] ~= nil then
@@ -22,6 +25,8 @@ end
 
 function M.list()
 	local data = core.snapshot()
+	-- Only loaded buffers have a restore queue. Looking them up by path lets
+	-- us label closed files without loading them as a side effect.
 	local loaded = {}
 	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
 		if vim.api.nvim_buf_is_loaded(buf) then
@@ -52,6 +57,8 @@ function M.diff()
 	end
 	local memory = core.snapshot()
 	local files = {}
+	-- Pair records by (path, line). Inserting from both snapshots preserves a
+	-- line that was added on one side or removed from the other.
 	for side, map in pairs({ disk = disk, memory = memory }) do
 		for path, points in pairs(map) do
 			local rows = files[path] or {}

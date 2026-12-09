@@ -1,4 +1,5 @@
--- Public compatibility surface. Persistence and DAP lifetime live in core.
+-- Ex commands and user keymaps share these public names. Keep prompts here so
+-- callers that already have field values can use set_breakpoint directly.
 local core = require("persistent-breakpoints.core")
 local views = require("persistent-breakpoints.views")
 local M = {
@@ -13,6 +14,9 @@ local M = {
 	snapshot = core.snapshot,
 	store_breakpoints = core.store_all,
 }
+
+-- With a saved line, copy the unresolved entry's fields to the cursor location.
+-- Without one, use the live breakpoint at the cursor as the prompt defaults.
 function M.edit_breakpoint(source_line)
 	local current = core.current_breakpoint()
 	if source_line then
@@ -44,10 +48,15 @@ function M.remove_unresolved(line)
 end
 
 function M.export_snapshot(path)
+	-- Recovery files contain the snapshot's file map. The version and project
+	-- root belong to the shared store's envelope and are omitted from an export.
 	local data = core.snapshot()
 	require("persistent-breakpoints.store").export(path, data)
 	vim.notify("Exported breakpoints to " .. path)
 end
+
+-- These single-field prompts treat an empty answer as cancellation. After a
+-- successful DAP call, changed() enrolls the current buffer in persistence.
 function M.set_conditional_breakpoint()
 	local condition = vim.fn.input("[Condition] > ")
 	if condition == "" then
@@ -56,6 +65,7 @@ function M.set_conditional_breakpoint()
 	require("dap").set_breakpoint(condition)
 	return core.changed()
 end
+
 function M.set_log_point()
 	local message = vim.fn.input("[Message] > ")
 	if message == "" then
@@ -64,4 +74,5 @@ function M.set_log_point()
 	require("dap").set_breakpoint(nil, nil, message)
 	return core.changed()
 end
+
 return M

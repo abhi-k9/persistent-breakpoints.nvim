@@ -3,11 +3,16 @@ local M, uv = {}, vim.uv
 local LIMIT = 4 * 1024 * 1024
 
 local function absolute(path)
+	-- Store keys can come from POSIX, Windows drive or UNC paths. Validate the
+	-- form without consulting the host filesystem or changing the filename.
 	return type(path) == "string"
 		and not path:find("%z")
 		and (path:sub(1, 1) == "/" or path:match("^%a:[/\\]") or path:sub(1, 2) == "\\\\")
 end
 
+-- Build a fresh file map from decoded JSON or a live DAP snapshot. Copy only
+-- fields a future session can restore. Sorting by line lets capture compare
+-- snapshots even if DAP returned signs in a different order.
 function M.validate(data)
 	assert(type(data) == "table" and (not vim.islist(data) or next(data) == nil), "expected file map")
 	local result = {}
@@ -42,6 +47,8 @@ function M.validate(data)
 end
 
 local function read(path)
+	-- Only a missing file counts as absent. An unreadable versioned file must
+	-- stop the caller before it can import legacy data or save an empty map.
 	local stat, err, code = uv.fs_lstat(path)
 	if not stat then
 		if code == "ENOENT" then
@@ -52,6 +59,7 @@ local function read(path)
 	assert(stat.type == "file" and stat.size <= LIMIT, "store is not a bounded regular file: " .. path)
 	local fd = assert(uv.fs_open(path, "r", 0))
 	local ok, value = pcall(function()
+		-- Recheck the opened file since the path may have changed after lstat.
 		local opened = assert(uv.fs_fstat(fd))
 		assert(opened.type == "file" and opened.size <= LIMIT and opened.ino == stat.ino, "store changed during read")
 		local raw = assert(uv.fs_read(fd, opened.size, 0))
@@ -65,6 +73,8 @@ local function read(path)
 end
 
 local function write_all(fd, encoded)
+	-- libuv can complete only part of a write. Advance by the actual byte
+	-- count and flush the complete document before the caller closes it.
 	local offset = 0
 	while offset < #encoded do
 		local written = assert(uv.fs_write(fd, encoded:sub(offset + 1), offset))
@@ -74,7 +84,8 @@ local function write_all(fd, encoded)
 	assert(uv.fs_fsync(fd))
 end
 
--- Encode before claiming the name. Only clean up files we created.
+-- Export the plain file map for recovery. Opening with "wx" protects an
+-- existing backup if the user picks the same name twice.
 function M.export(path, data)
 	local encoded = vim.json.encode(data)
 	local fd = assert(uv.fs_open(path, "wx", 384))
@@ -87,6 +98,8 @@ function M.export(path, data)
 end
 
 function M.identity(cwd)
+	-- Resolve aliases for existing projects while preserving literal names
+	-- such as "$PROJECT" when normalizing the path.
 	return vim.fs.normalize(uv.fs_realpath(cwd) or cwd, { expand_env = false })
 end
 
@@ -94,6 +107,8 @@ function M.new(directory, cwd)
 	local root = M.identity(cwd)
 	assert(absolute(root), "project root must be absolute")
 	local legacy = cwd:gsub(vim.fn.has("win32") == 1 and "[:/\\]" or "/", "_")
+	-- Hash the full root because replacing separators with underscores can
+	-- give distinct projects the same legacy filename.
 	local self = { root = root, path = directory .. "/v1-" .. vim.fn.sha256(root) .. ".json" }
 	-- Remember the exact bytes from load or the last verified save. A missing
 	-- versioned store also needs a legacy baseline until migration completes.
@@ -121,6 +136,8 @@ function M.new(directory, cwd)
 		return data, nil, raw, old
 	end
 
+	-- Loading accepts the bytes as this editor's starting point. A failed
+	-- load disables saving until a later load succeeds.
 	function self.load()
 		local data, err
 		data, err, baseline, legacy_baseline = self.peek()
@@ -150,6 +167,8 @@ function M.new(directory, cwd)
 				"store changed in another editor. Export with :PBExport <file> before quitting"
 			)
 			if baseline == nil then
+				-- Until the first versioned save, another editor could still
+				-- have edited the legacy file we imported.
 				assert(
 					read(directory .. "/" .. legacy .. ".json") == legacy_baseline,
 					"legacy store changed during migration. Export with :PBExport <file> before quitting"
@@ -162,11 +181,15 @@ function M.new(directory, cwd)
 			local closed, close_err = uv.fs_close(fd)
 			fd = nil
 			assert(closed, close_err)
-			assert(uv.fs_rename(temporary, self.path)) -- never unlink destination as a fallback
+			-- A sibling can be renamed over the destination in one operation.
+			-- Unlinking the old store first would lose it if the rename failed.
+			assert(uv.fs_rename(temporary, self.path))
 			temporary = nil
 			assert(read(self.path) == encoded, "store verification failed")
 			baseline = encoded
 		end)
+		-- Release only resources this save acquired. In particular, failure
+		-- to acquire the lock leaves the other writer's lock file in place.
 		if fd then
 			uv.fs_close(fd)
 		end
