@@ -142,7 +142,6 @@ function M.new(directory, cwd)
 		local data, err
 		data, err, baseline, legacy_baseline = self.peek()
 		loaded = data ~= nil
-		self.legacy = legacy_baseline ~= nil
 		return data, err
 	end
 

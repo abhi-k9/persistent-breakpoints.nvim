@@ -7,7 +7,8 @@ breakpoints. You can list the whole project's breakpoints before opening a file.
 
 ## Install and configure
 
-Requires Neovim 0.12+ and [nvim-dap](https://github.com/mfussenegger/nvim-dap).
+Requires Neovim 0.12.x or 0.13.x and
+[nvim-dap](https://github.com/mfussenegger/nvim-dap).
 With lazy.nvim, add this plugin spec:
 
 ```lua
@@ -93,7 +94,7 @@ git clone --depth 1 https://github.com/mfussenegger/nvim-dap.git "$deps/nvim-dap
 export PLENARY_PATH="$deps/plenary.nvim" DAP_PATH="$deps/nvim-dap"
 ```
 
-Run all three suites with Neovim 0.12 or later. Each uses a temporary store.
+Run all three suites on each supported Neovim version. Each uses a temporary store.
 
 ```sh
 nvim --headless --noplugin -u NONE -l tests/run.lua

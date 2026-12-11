@@ -107,6 +107,11 @@ When updating an older configuration, remove `load_breakpoints_event` and
 `inmemory`, and `config` modules have been retired. Use
 `persistent-breakpoints.api` for integrations.
 
+The deprecated Ex commands `:PBLoad`, `:PBReload`, and `:PBStore` have been
+removed. Setup handles routine loading and saving. For mappings that need an
+explicit operation, call `load_breakpoints()`, `reload_breakpoints()`, or
+`store_breakpoints()`, respectively, from `require("persistent-breakpoints.api")`.
+
 For rollback, close editors, back up the checkpoint directory, restore the
 previous config/lockfile and run `:Lazy restore`. Legacy originals remain usable.
 New edits exist only in versioned files: review and copy the `breakpoints` map
