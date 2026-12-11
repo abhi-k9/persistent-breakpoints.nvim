@@ -8,7 +8,7 @@ Lua API                                           |persistent-breakpoints-api|
 ==============================================================================
 Setup                                           *persistent-breakpoints-setup*
 
-Install this plugin and nvim-dap on Neovim 0.12 or later. Call setup once,
+Install this plugin and nvim-dap on Neovim 0.12.x or 0.13.x. Call setup once,
 before using the commands or API. Both options below are optional. >lua
 
     require("persistent-breakpoints").setup({
@@ -69,12 +69,6 @@ Commands                                     *persistent-breakpoints-commands*
         an unused name in an existing directory. Escape spaces with a backslash.
         After a rejected save, export before quitting. Compare the export with
         the winning store's breakpoints field to reconcile the changes.
-
-:PBLoad                                                              *:PBLoad*
-:PBReload                                                          *:PBReload*
-:PBStore                                                            *:PBStore*
-        Deprecated commands for load_breakpoints(), reload_breakpoints(), and
-        store_breakpoints(). Setup handles ordinary loading and saving.
 
 ==============================================================================
 Lua API                                           *persistent-breakpoints-api*

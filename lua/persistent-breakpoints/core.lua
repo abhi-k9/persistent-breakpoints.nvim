@@ -1,5 +1,7 @@
 -- Synchronize one project's saved breakpoints with nvim-dap. DAP owns live
 -- signs and notifies adapters through its public set, toggle, and clear calls.
+assert(vim.fn.has("nvim-0.12") == 1, "persistent-breakpoints.nvim requires Neovim 0.12 or newer")
+
 local Store = require("persistent-breakpoints.store")
 local M = {}
 
@@ -229,13 +231,15 @@ local function refresh(buf)
 end
 
 function M.refresh()
+	if not store then
+		M.setup()
+		return true
+	end
 	return refresh()
 end
 
 function M.changed()
-	if not store then
-		M.setup()
-	end
+	M.setup()
 	local buf = vim.api.nvim_get_current_buf()
 	local name = filename(buf)
 	if not name then
@@ -248,17 +252,13 @@ function M.changed()
 end
 
 function M.toggle()
-	if not store then
-		M.setup()
-	end
+	M.setup()
 	require("dap").toggle_breakpoint()
 	return M.changed()
 end
 
 function M.clear()
-	if not store then
-		M.setup()
-	end
+	M.setup()
 	-- Commit the empty map first so a rejected clear leaves live signs intact.
 	local ok, err = store.save({})
 	if not ok then
@@ -293,9 +293,7 @@ function M.store_all(clear)
 	if clear == true then
 		return M.clear()
 	end
-	if not store then
-		M.setup()
-	end
+	M.setup()
 	-- This explicit save also adopts buffers changed directly through DAP.
 	for buf in pairs(snapshot()) do
 		local name = filename(buf)
@@ -307,9 +305,7 @@ function M.store_all(clear)
 end
 
 function M.snapshot()
-	if not store then
-		M.setup()
-	end
+	M.setup()
 	capture()
 	-- Callers can edit their copy of the project map without changing the
 	-- snapshot used by the next save.
@@ -369,7 +365,7 @@ function M.setup(opts)
 	-- Resolve the storage directory once. Later cwd changes select a project
 	-- within that directory even when the user supplied a relative save_dir.
 	directory = vim.fs.normalize(vim.fn.fnamemodify(configured, ":p"), { expand_env = false })
-	M.refresh()
+	refresh()
 	local group = vim.api.nvim_create_augroup("persistent_breakpoints", { clear = true })
 	vim.api.nvim_create_autocmd({ "BufReadPost", "BufWinEnter", "SessionLoadPost", "DirChanged" }, {
 		group = group,
