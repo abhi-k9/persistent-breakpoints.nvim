@@ -1,0 +1,91 @@
+# Contributing to persistent-breakpoints.nvim
+
+Start with the [toggle walkthrough](README.md#find-your-way-around-the-code).
+The public integration points are `require("persistent-breakpoints").setup()`
+and `require("persistent-breakpoints.api")`. The other Lua modules are internal.
+
+## How a project moves between memory and disk
+
+```mermaid
+flowchart LR
+    commands["Commands and Lua API"] --> core["core.lua<br/>Project for the effective cwd"]
+    events["Buffer, directory and session events"] --> core
+    core -->|Set or toggle| debugger["debugger.lua<br/>nvim-dap signs"]
+    debugger -->|Capture live fields| core
+    core -->|Save snapshot| store["store.lua<br/>Validated project JSON"]
+    store -->|Load files and lines| core
+    core -->|Saved lines for a loaded buffer| restore["restore.lua<br/>Match by line and retry"]
+    restore -->|Place missing signs| debugger
+    core -->|Snapshot and disk preview| views["views.lua<br/>Quickfix lists"]
+```
+
+- **Ownership.** One editor owns one project at a time. Before switching,
+  save the current project and read the destination. Active sessions defer
+  the switch. A rejected save or unreadable destination preserves live signs.
+- **Capture.** The project maps absolute paths to lists of one-based positions.
+  A tracked buffer remembers its previous path for renames. Preserve unloaded
+  files and unresolved entries. A write or unload reads one buffer. Exit
+  reads all tracked buffers once.
+- **Restoration.** Reuse an existing live sign on the same line and retain
+  unresolved lines for the next refresh. The public DAP setter uses the
+  current cursor, so reestablish the target buffer for each call.
+- **Storage.** A successful load establishes the exact bytes used for conflict
+  detection. A preview leaves those bytes alone. Hold the lock while checking
+  them and replacing the verified temporary file. Keep malformed JSON and
+  conflicting editor snapshots recoverable.
+
+The [reliability guide](doc/reliability.md) covers migration, failure recovery
+and the two nvim-dap internals that need compatibility tests.
+
+## Development setup
+
+Use Neovim 0.12.7 or 0.13.x. Follow the [test setup](README.md#run-the-tests)
+to export `PLENARY_PATH` and `DAP_PATH` in your shell. Run commands from the
+checkout root. To try the plugin manually with a disposable store, open
+the README with the checkout first on the runtime path.
+
+```sh
+nvim -u NONE -i NONE --noplugin \
+  --cmd 'lua vim.opt.rtp:prepend(vim.fn.getcwd())' \
+  --cmd 'lua vim.opt.rtp:append(vim.env.DAP_PATH)' \
+  -c 'runtime plugin/persistent-breakpoints.vim' \
+  -c 'lua require("persistent-breakpoints").setup({save_dir=vim.fn.tempname()})' README.md
+```
+
+Try `:PBToggleBreakpoint`, insert a line above the sign and inspect `:PBList`.
+To test restart behavior, run the recovery suite with its temporary projects.
+
+## Checks
+
+CI uses StyLua 2.6.0 and Lua Language Server 3.19.2. With those tools on
+your path, format the Lua files and run the same local checks.
+
+```sh
+stylua lua tests
+stylua --check lua tests
+lua-language-server --check=. --checklevel=Warning
+nvim --headless --noplugin -u NONE -l tests/run.lua
+git diff --check
+```
+
+For one suite, replace the path in this command with the desired spec.
+
+```sh
+nvim --headless --noplugin -u tests/minimal_init.lua \
+  -c "lua require('plenary.busted').run('tests/store_spec.lua')"
+```
+
+The [workflow](.github/workflows/ci.yml) runs all suites on Linux with Neovim
+0.12.7 and 0.13.0. Each version runs against the pinned nvim-dap commit
+`cfa2d58f4537aca6ca83e2de1a0d9f1491121264` and current `master`. Windows and
+macOS run the storage suite on 0.13.0. If an upstream change causes a failure,
+compare the two DAP jobs and check structured enumeration and Run to Cursor.
+
+## Pull requests
+
+Branch from the fork's `main`. Include a reproduction and regression test for
+a bug fix. Use a temporary project, restore any replaced functions, and count
+calls for performance assertions so machine speed does not affect results.
+Update [Neovim help](doc/persistent-breakpoints.txt) when commands, return
+values or options change. Describe the user-visible behavior and the versions
+tested in the pull request, then review the CI results.

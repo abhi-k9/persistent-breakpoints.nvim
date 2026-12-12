@@ -1,5 +1,7 @@
 -- Test the on-disk format and save protocol with real files in a temporary
 -- directory. Fresh Store instances model editors with independent baselines.
+local assert = require("luassert")
+
 describe("breakpoint storage", function()
 	local Store = require("persistent-breakpoints.store")
 	local root, dir, store, originals
@@ -117,6 +119,55 @@ describe("breakpoint storage", function()
 		vim.uv.fs_rename = originals.fs_rename
 		assert.is_true(store.save({}))
 	end)
+	it("cancels a clear before replacement if the staged bytes cannot be verified", function()
+		seed()
+		local original, open = raw(), vim.uv.fs_open
+		fault("fs_open", function(path, flags, mode)
+			if path:find(".tmp-", 1, true) and flags == "r" then
+				return nil, "injected verification failure"
+			end
+			return open(path, flags, mode)
+		end)
+		assert.is_false(store.save({}))
+		assert.equals(original, raw())
+		assert.same({ vim.fn.fnamemodify(store.path, ":t") }, vim.fn.readdir(dir))
+		vim.uv.fs_open = originals.fs_open
+		assert.is_true(store.save({}))
+	end)
+	it("treats rename as the commit point and remembers the new bytes on retry", function()
+		seed()
+		local open, rename = vim.uv.fs_open, vim.uv.fs_rename
+		local committed = false
+		fault("fs_rename", function(from, to)
+			local ok, err = rename(from, to)
+			committed = ok and to == store.path
+			return ok, err
+		end)
+		fault("fs_open", function(path, flags, mode)
+			if committed and path == store.path and flags == "r" then
+				return nil, "read after commit"
+			end
+			return open(path, flags, mode)
+		end)
+		assert.is_true(store.save({}))
+		assert.is_true(committed)
+		vim.uv.fs_open = originals.fs_open
+		assert.same({}, Store.new(dir, root).load())
+		assert.is_true(store.save(points))
+	end)
+	it("keeps stale-writer detection after a failed reload", function()
+		seed()
+		local other = Store.new(dir, root)
+		assert.same(points, other.load())
+		fault("fs_read", function()
+			return nil, "transient read failure"
+		end)
+		assert.is_nil(store.load())
+		vim.uv.fs_read = originals.fs_read
+		assert.is_true(other.save({}))
+		assert.is_false(store.save(points))
+		assert.same({}, other.load())
+	end)
 	it("preserves previous bytes on write and fsync failures", function()
 		seed()
 		local original = raw()
@@ -168,14 +219,15 @@ describe("breakpoint storage", function()
 		assert.same(points, Store.new(dir, root).load())
 	end)
 	it("rejects store symlinks without touching their targets", function()
-		if vim.fn.has("win32") == 1 then
-			pending("native symlink privileges vary")
-			return
-		end
 		vim.fn.mkdir(dir, "p")
 		local target = root .. "/target"
 		vim.fn.writefile({ "keep" }, target)
-		assert(vim.uv.fs_symlink(target, store.path))
+		local linked, err, code = vim.uv.fs_symlink(target, store.path)
+		if not linked and vim.fn.has("win32") == 1 and (code == "EPERM" or code == "EACCES") then
+			pending("Windows account lacks symlink privileges")
+			return
+		end
+		assert(linked, err)
 		assert.is_nil(store.load())
 		assert.is_false(store.save({}))
 		assert.same({ "keep" }, vim.fn.readfile(target))

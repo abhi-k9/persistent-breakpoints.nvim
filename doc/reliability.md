@@ -2,33 +2,8 @@
 
 For installation, a first breakpoint, and an example key mapping, see the
 [quick start](../README.md). For the command and Lua API reference inside
-Neovim, run `:help persistent-breakpoints`.
-
-## Audit decision and fork assessment
-
-The original audit evaluated the upstream persistent-breakpoints revision
-`d1656221836207787b8a7969cc2dc72668c4742a`, also the main head returned by GitHub
-during this audit. Upstream was unarchived; its latest commit (2025-03-22)
-addresses session loading. No open PRs were returned. Open issues included #28
-(initialization/module loading) and #8 (whole-project loading).
-
-The maintenance fork fixes demonstrated storage and lifecycle defects while
-retaining the public mapping API. Its `store.lua` and `core.lua` replace unsafe
-storage and duplicate mutable state; there are no config-local persistence wrappers.
-No new runtime dependency was added. Fork maintenance includes the small enumeration
-boundary with nvim-dap and the storage/lifecycle regression suites.
-
-| Finding | Severity | Likelihood and practical impact | Evidence and disposition |
-| --- | --- | --- | --- |
-| Destination opened with `w+` before encoding | High | Encoding/I/O failures or interruption can lose the previous store | Injected unencodable value: save threw and a valid file became zero bytes. Validate/encode first, write/fsync a sibling, then rename. |
-| Decode errors escape initialization | High | Any truncated/malformed store can prevent setup | Invalid JSON reproduced a thrown load. Warn, preserve bytes and block writes to unreadable state. Ordinary debugging remains available. |
-| Slash-to-underscore cwd collision | High | Projects such as `/a_b/c` and `/a/b_c` share state | Reproduced identical filenames. Hash canonical cwd and verify root metadata. |
-| Editors overwrite stale whole maps | High | Likely with multiple editors of one project; another editor's work disappears | Independent store contexts now demonstrate stale-writer rejection under an exclusive lock. No silent last-writer-wins merge. |
-| DirChanged clears through `dap.breakpoints.clear()` | High | During debugging, signs and adapter breakpoints can disagree | Source-confirmed bypass of adapter broadcast. Defer switches during debugging; use public setters/clear. |
-| Restore uses low-level placement | Medium | Files loaded during debugging may show markers without notifying the adapter | Public setters now notify sessions; fake-session request recording tests this boundary. |
-| Snapshots do not automatically follow edits/renames | Medium | Wrong lines or old filenames after editing | Real sign movement/rename tests; capture tracked files on write/unload/exit and mapped changes. |
-| Unchecked write/close results | High, conditional | Disk full, permissions or filesystem failures may appear successful | Source-confirmed risk. Fault tests cover denied reads, partial/failed writes, fsync and rename; no real disk was filled. |
-| Session buffers exist before contents load | Medium | Premature/wrong-line restoration | Upstream #24 documents this history. Restore only loaded files, including late arrivals. |
+Neovim, run `:help persistent-breakpoints`. The [upstream audit](upstream-audit.md)
+records the original findings and sources.
 
 ## Lifecycle and debugger contract
 
@@ -37,18 +12,19 @@ files. BufReadPost and BufWinEnter reconcile the affected buffer. SessionLoadPos
 checks all loaded buffers. Restoration waits for Neovim to load a file, and
 repeated events reuse the in-memory state for the current project.
 
-Mapped changes save immediately. Writes, unload and exit capture moved lines and
-renamed loaded buffers in tracked files; unchanged state produces no disk write.
-External renames of unopened files cannot be inferred. Persisted fields are
-`line`, `condition`, `hitCondition` and `logMessage`; adapter IDs, verification
-results and buffer numbers are transient.
+Mapped changes save immediately. Writes and unloads capture moved signs and
+renames in the affected tracked buffer. At exit, one scan captures the final
+positions across the project. Unchanged state skips the disk write. External
+renames of unopened files cannot be inferred. Only `line`, `condition`,
+`hitCondition` and `logMessage` persist. Adapter IDs, verification results and
+buffer numbers are transient.
 
-Restore/clear use public `dap.set_breakpoint()` / `dap.clear_breakpoints()`.
-Enumeration uses one isolated typed but undocumented API, `dap.breakpoints.get()`:
-public quickfix lists omit structured fields. Test this contract on DAP updates.
-No adapter-specific persistence logic is involved. C/C++, Rust, Python, Bash and
-other adapters receive the same fields; support for conditional/hit/log features
-still depends on the adapter.
+The plugin uses public DAP setters and clear operations to notify active
+adapters. [debugger.lua](../lua/persistent-breakpoints/debugger.lua) uses
+`dap.breakpoints.get()` to read structured fields. It also checks nvim-dap's
+`dap.run_to_cursor` listener to recognize temporary signs. Test both contracts
+when upgrading DAP. Support for conditions, hit counts and log messages depends
+on the adapter.
 
 The effective working directory, including a window- or tab-local directory,
 owns the store. Realpath canonicalizes existing roots, without globally
@@ -61,14 +37,34 @@ belong to the original project. After termination/disconnect, a scheduled refres
 or subsequent buffer/directory event reconciles cwd. Failed saves and unreadable
 destinations also prevent destructive project switches.
 
-Raw DAP calls in untracked files remain outside automatic persistence. In tracked
-files, DAP UI/raw changes are captured on write/unload/exit: raw calls are not a
-guaranteed temporary-breakpoint API. Restore matches live and saved breakpoints by line. When their fields differ at the
-same line, it warns and keeps the live fields. A load callback error produces a warning
-and restoration continues. Out-of-range lines remain in snapshots alongside valid
-breakpoints. Later buffer and session refreshes retry them. Use `:PBList` to find
-unresolved entries, `:PBEdit {saved-line}` to move one to the cursor in its file,
-or `:PBRemoveUnresolved {saved-line}` to remove it.
+### Using nvim-dap directly
+
+Restoring a file or editing it through this plugin starts tracking its buffer.
+For direct DAP calls in a new file, call
+`require("persistent-breakpoints.api").breakpoints_changed_in_current_buffer()`
+to start tracking and save immediately. In tracked buffers, writes, unloads,
+exit and project snapshots can capture direct DAP or DAP UI edits. Calling
+`store_breakpoints()` also adopts buffers with live file breakpoints.
+
+Run to Cursor temporarily replaces signs across the project. Until DAP restores
+them on stop or termination, the plugin pauses edits, automatic saves and
+restoration. Lists, comparisons and exports use the last captured snapshot.
+Save pending edits before starting a run if you plan to quit mid-run.
+
+Restore matches live and saved breakpoints by line. A live breakpoint wins a
+field mismatch and the plugin warns. Each placement reselects the target
+buffer, even if a load hook opens another file. Hook errors produce a warning.
+The plugin rejects nested edits during restoration.
+
+### Troubleshooting
+
+| Symptom | Action |
+| --- | --- |
+| A line join produced conflicting signs | Identical signs collapse into one saved entry. For different fields, the plugin retains the last good snapshot of that file. Export it if you need both records, then run `:PBEdit` on the joined line. Other files can still save. |
+| A breakpoint is marked `[unresolved]` | Open its file and run `:PBEdit {saved-line}` at a new location or `:PBRemoveUnresolved {saved-line}`. Later refreshes also retry lines when a file grows. |
+| Neovim requests a named file buffer | Open the source file or save the unnamed buffer first. Quickfix, terminal and virtual URI buffers lack a persistent file target. |
+| A reload failed during a temporary read error | Restore read access and retry. The previous successful load still supplies the comparison baseline. If another editor saved in the meantime, follow the recovery steps below. |
+| The first load failed | Export any edits before closing. Back up and repair the store, then reopen the project. An editor with unsaved changes refuses to reload over them. |
 
 ## Storage and migration
 
@@ -125,10 +121,11 @@ ACLs are not rewritten. Store-file symlinks are rejected; a symlink at the writa
 directory blocks saving. Parent directories are trusted user storage, not a
 sandbox against a process running as the same OS user.
 
-Saving exclusively creates `<store>.lock`, compares current bytes with this
-instance's baseline, writes/fsyncs/closes a unique sibling, then renames over the
-destination and verifies readback. There is no delete-old-file fallback on Windows.
-Partial writes complete or fail without replacing the previous store.
+Saving exclusively creates `<store>.lock` and compares the current bytes with
+this editor's baseline. The writer flushes and closes a unique sibling file,
+reads it back and verifies its bytes. Only then does it rename that file over
+the destination and advance the baseline. A failed write or verification leaves
+the previous file in place. The lock covers the comparison through the rename.
 
 Conflicts, corruption and permission failures warn and retain unsaved memory.
 Later changes/writes/exit retry transient failures. Dirty state is never silently
@@ -183,20 +180,9 @@ failures, partial writes, symlinks, stale writers and stale locks. Lifecycle tes
 use real DAP signs/setters for breakpoint edits, restart-like reinitialization,
 late/session loads, multiple files, renames, switches, clear and adapter notification.
 
-The original audit used Linux, Neovim 0.12.6, and nvim-dap revision
-`cfa2d58f4537aca6ca83e2de1a0d9f1491121264`. The recovery test runs two
-concurrent headless editors and checks the winning store from a fresh third
-process. Native Windows/macOS filesystems, network shares, power-loss behavior,
-and live debuggees require separate validation.
-
-## Sources
-
-- [Persistence utilities](https://github.com/Weissle/persistent-breakpoints.nvim/blob/d1656221836207787b8a7969cc2dc72668c4742a/lua/persistent-breakpoints/utils.lua),
-  [API/lifecycle](https://github.com/Weissle/persistent-breakpoints.nvim/blob/d1656221836207787b8a7969cc2dc72668c4742a/lua/persistent-breakpoints/api.lua)
-  and [setup](https://github.com/Weissle/persistent-breakpoints.nvim/blob/d1656221836207787b8a7969cc2dc72668c4742a/lua/persistent-breakpoints/init.lua).
-- [Session issue #24](https://github.com/Weissle/persistent-breakpoints.nvim/issues/24),
-  [initialization issue #28](https://github.com/Weissle/persistent-breakpoints.nvim/issues/28),
-  [whole-project request #8](https://github.com/Weissle/persistent-breakpoints.nvim/issues/8).
-- [DAP API](https://github.com/mfussenegger/nvim-dap/blob/cfa2d58f4537aca6ca83e2de1a0d9f1491121264/doc/dap.txt),
-  [public setters/broadcast](https://github.com/mfussenegger/nvim-dap/blob/cfa2d58f4537aca6ca83e2de1a0d9f1491121264/lua/dap.lua)
-  and [enumeration contract](https://github.com/mfussenegger/nvim-dap/blob/cfa2d58f4537aca6ca83e2de1a0d9f1491121264/lua/dap/breakpoints.lua).
+The recovery suite tests two concurrent editors and checks the winning store
+from a third process. A separate quit test counts scans and checks moved signs.
+CI runs the full suite on Linux and storage tests on Windows and macOS. The
+Windows suite skips the symlink case when privileges may differ. The debugger
+tests use simulated sessions. Network shares, power loss and live debuggees
+require separate validation. See the [test matrix](../CONTRIBUTING.md#checks).

@@ -7,9 +7,10 @@ breakpoints. You can list the whole project's breakpoints before opening a file.
 
 ## Install and configure
 
-Requires Neovim 0.12.x or 0.13.x and
-[nvim-dap](https://github.com/mfussenegger/nvim-dap).
-With lazy.nvim, add this plugin spec:
+Use Neovim 0.12.7 or 0.13.x with
+[nvim-dap](https://github.com/mfussenegger/nvim-dap#installation).
+The plugin loads on Neovim 0.12.x. Current nvim-dap supports 0.12.7 on that
+release line. With lazy.nvim, add this plugin spec.
 
 ```lua
 {
@@ -49,6 +50,12 @@ vim.keymap.set("n", "<F9>", "<cmd>PBToggleBreakpoint<CR>", { desc = "Toggle save
 | Remove one unresolved breakpoint | `:PBRemoveUnresolved {saved-line}` in its file |
 | Clear all breakpoints in the current project | `:PBClearAllBreakpoints` |
 
+Use a named file buffer to set breakpoints. During nvim-dap's **Run to
+Cursor**, the plugin keeps the last project snapshot and pauses edits until
+DAP restores the original signs. If you join two lines with different
+breakpoint fields, use `:PBEdit` on the joined line to choose the fields to
+keep. The previous snapshot for that file remains available via `:PBExport`.
+
 If a save reports that another editor changed the store, keep the editor with
 the rejected save open. Run `:PBDiff` to inspect the differences, then
 `:PBExport {new-file}` to save its pending breakpoints before quitting. For
@@ -67,21 +74,25 @@ Follow one `:PBToggleBreakpoint` from the cursor to disk and back.
 1. Neovim registers the command in [the Vimscript entry point](plugin/persistent-breakpoints.vim).
    It calls `toggle_breakpoint()` in the [public Lua API](lua/persistent-breakpoints/api.lua).
    Keymaps and integrations use that same function.
-2. In [core.lua](lua/persistent-breakpoints/core.lua), `toggle()` asks nvim-dap
-   to change the live breakpoint. `changed()` starts tracking the current
-   buffer. `save()` captures the current sign positions while retaining saved
-   breakpoints for files that are still closed.
+2. In [core.lua](lua/persistent-breakpoints/core.lua), `toggle()` checks the
+   target and asks [debugger.lua](lua/persistent-breakpoints/debugger.lua)
+   to toggle the sign. The plugin tracks that buffer and captures its new sign
+   positions while retaining the rest of the project.
 3. In [store.lua](lua/persistent-breakpoints/store.lua), `save()` checks that
    the breakpoint store still matches the bytes this editor last loaded or saved.
    It holds a lock through that check and the replacement, so a second editor
    with an older snapshot can detect the conflict.
 4. On the next launch, [setup](lua/persistent-breakpoints/init.lua) calls
-   `core.setup()`. It reads the project store and calls `apply_buffer()` for
-   loaded files. Buffer events retry saved lines as files open. To see how
+   `core.setup()`. It reads the project store and calls
+   [restore.lua](lua/persistent-breakpoints/restore.lua) to reconcile loaded
+   files. Buffer events retry saved lines as files open. To see how
    `:PBList` and `:PBDiff` present those snapshots, read
    [views.lua](lua/persistent-breakpoints/views.lua).
 
 ## Run the tests
+
+The [contributor guide](CONTRIBUTING.md) covers the architecture, local
+checks, and pull request workflow.
 
 From the repository root, set `PLENARY_PATH` and `DAP_PATH` to the absolute
 paths of your local dependency checkouts. To get fresh copies in a temporary

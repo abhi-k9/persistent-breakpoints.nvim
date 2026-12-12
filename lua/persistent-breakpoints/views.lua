@@ -79,7 +79,8 @@ function M.diff()
 			if not vim.deep_equal(row.disk, row.memory) then
 				local before = row.disk and describe(row.disk) or "(absent)"
 				local after = row.memory and describe(row.memory) or "(absent)"
-				items[#items + 1] = { filename = path, lnum = line, text = "disk: " .. before .. " | memory: " .. after }
+				items[#items + 1] =
+					{ filename = path, lnum = line, text = "disk: " .. before .. " | memory: " .. after }
 			end
 		end
 	end
