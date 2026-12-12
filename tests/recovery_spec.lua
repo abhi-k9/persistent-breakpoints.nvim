@@ -128,23 +128,27 @@ describe("editor shutdown", function()
 			vim.opt.rtp:prepend(vim.env.PB_CHECKOUT)
 			vim.opt.rtp:append(vim.env.DAP_PATH)
 			local api = require("persistent-breakpoints.api")
-			require("persistent-breakpoints").setup({save_dir="store"})
-			for index=1,20 do
-				local buf=vim.api.nvim_create_buf(true,false)
-				vim.api.nvim_buf_set_name(buf,vim.fn.getcwd().."/"..index..".lua")
+			require("persistent-breakpoints").setup({ save_dir = "store" })
+			for index = 1, 20 do
+				local buf = vim.api.nvim_create_buf(true, false)
+				vim.api.nvim_buf_set_name(buf, vim.fn.getcwd() .. "/" .. index .. ".lua")
 				vim.api.nvim_set_current_buf(buf)
 				assert(api.toggle_breakpoint())
-				vim.api.nvim_buf_set_lines(buf,0,0,false,{"inserted"})
+				vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "inserted" })
 			end
-			local bps=require("dap.breakpoints")
-			local get, scans=bps.get,0
-			bps.get=function(buf)
-				if not buf then scans=scans+1 end
+			local bps = require("dap.breakpoints")
+			local get, scans = bps.get, 0
+			bps.get = function(buf)
+				if not buf then
+					scans = scans + 1
+				end
 				return get(buf)
 			end
-			vim.api.nvim_create_autocmd("VimLeavePre",{callback=function()
-				vim.fn.writefile({tostring(scans)},"scans")
-			end})
+			vim.api.nvim_create_autocmd("VimLeavePre", {
+				callback = function()
+					vim.fn.writefile({ tostring(scans) }, "scans")
+				end,
+			})
 		]]
 		local result = vim.system(
 			{ vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE", "-n", "-c", "lua " .. script, "-c", "qa!" },

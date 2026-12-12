@@ -27,9 +27,16 @@ function M.temporary()
 	return require("dap").listeners.before.event_stopped["dap.run_to_cursor"] ~= nil
 end
 
-function M.listen(refresh)
+function M.listen(refresh, needs_restore)
 	local after = require("dap").listeners.after
-	for _, event in ipairs({ "event_stopped", "event_terminated", "event_exited", "disconnect" }) do
+	-- Ordinary debugger stops need no buffer scan. A file may have opened
+	-- while Run to Cursor suspended restoration, so catch up in that case.
+	after.event_stopped.persistent_breakpoints = function()
+		if needs_restore() then
+			vim.schedule(refresh)
+		end
+	end
+	for _, event in ipairs({ "event_terminated", "event_exited", "disconnect" }) do
 		after[event].persistent_breakpoints = function()
 			-- Let DAP finish restoring signs and updating its session list.
 			vim.schedule(refresh)

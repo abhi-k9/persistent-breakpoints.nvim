@@ -14,6 +14,7 @@ local M = {}
 ---@field pending table<integer,table<integer,PBBreakpoint>> Unplaced records by buffer and line.
 ---@field dirty boolean A write is needed, including retries after a failed save.
 ---@field applying boolean
+---@field deferred? boolean A refresh arrived during Run to Cursor.
 ---@field notices table<string,boolean>
 
 -- setup() establishes ownership before any event handler or edit uses it.
@@ -121,11 +122,18 @@ function M.save()
 end
 
 local function apply(buf)
+	if not buf then
+		project.deferred = false
+	end
 	Restore.apply(project, buf, settings.on_load_breakpoint, warn)
 end
 
 local function refresh(buf)
-	if project and (project.applying or Debugger.temporary()) then
+	if project and project.applying then
+		return false
+	end
+	if project and Debugger.temporary() then
+		project.deferred = true
 		return false
 	end
 	local cwd = vim.fn.getcwd()
@@ -156,7 +164,9 @@ local function refresh(buf)
 		Debugger.clear()
 	end
 	own(candidate, loaded or {})
-	if not Debugger.temporary() then
+	if Debugger.temporary() then
+		project.deferred = true
+	else
 		apply()
 	end
 	return loaded ~= nil
@@ -195,6 +205,12 @@ local function target_buffer()
 		return
 	end
 	return buf, name
+end
+
+-- Interactive commands check before prompting. The setter rechecks the
+-- target because the active buffer can change during an input callback.
+function M.can_edit()
+	return target_buffer() ~= nil
 end
 
 function M.changed()
@@ -301,6 +317,9 @@ end
 ---@param source_line? integer
 function M.set_breakpoint(fields, source_line)
 	vim.validate("fields", fields, "table")
+	for _, key in ipairs({ "condition", "hitCondition", "logMessage" }) do
+		vim.validate(key, fields[key], "string", true)
+	end
 	local buf, name = target_buffer()
 	if not buf or (source_line and not M.unresolved(buf, source_line)) then
 		return false
@@ -346,7 +365,9 @@ local function register_events()
 			save()
 		end,
 	})
-	Debugger.listen(M.refresh)
+	Debugger.listen(M.refresh, function()
+		return project.deferred
+	end)
 end
 
 ---@param opts? PBSettings

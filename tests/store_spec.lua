@@ -219,14 +219,15 @@ describe("breakpoint storage", function()
 		assert.same(points, Store.new(dir, root).load())
 	end)
 	it("rejects store symlinks without touching their targets", function()
-		if vim.fn.has("win32") == 1 then
-			pending("native symlink privileges vary")
-			return
-		end
 		vim.fn.mkdir(dir, "p")
 		local target = root .. "/target"
 		vim.fn.writefile({ "keep" }, target)
-		assert(vim.uv.fs_symlink(target, store.path))
+		local linked, err, code = vim.uv.fs_symlink(target, store.path)
+		if not linked and vim.fn.has("win32") == 1 and (code == "EPERM" or code == "EACCES") then
+			pending("Windows account lacks symlink privileges")
+			return
+		end
+		assert(linked, err)
 		assert.is_nil(store.load())
 		assert.is_false(store.save({}))
 		assert.same({ "keep" }, vim.fn.readfile(target))

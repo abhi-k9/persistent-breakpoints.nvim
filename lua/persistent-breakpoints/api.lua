@@ -15,12 +15,28 @@ local M = {
 	store_breakpoints = core.store_all,
 }
 
+-- Ex command arguments arrive as strings. Reject malformed input before
+-- prompting or touching an unresolved entry.
+local function saved_line(value)
+	local line = tonumber(value)
+	if line and line > 0 and line % 1 == 0 then
+		return line
+	end
+	vim.notify("Expected a positive saved line number", vim.log.levels.WARN)
+end
+
 -- With a saved line, copy the unresolved entry's fields to the cursor location.
 -- Without one, use the live breakpoint at the cursor as the prompt defaults.
 function M.edit_breakpoint(source_line)
+	if not core.can_edit() then
+		return false
+	end
 	local current = core.current_breakpoint()
 	if source_line then
-		source_line = assert(tonumber(source_line), "expected a saved line number")
+		source_line = saved_line(source_line)
+		if not source_line then
+			return false
+		end
 		current = core.unresolved(vim.api.nvim_get_current_buf(), source_line)
 		if not current then
 			vim.notify("No unresolved breakpoint at line " .. source_line, vim.log.levels.WARN)
@@ -47,8 +63,8 @@ function M.edit_breakpoint(source_line)
 end
 
 function M.remove_unresolved(line)
-	line = assert(tonumber(line), "expected a saved line number")
-	return core.remove_unresolved(line)
+	line = saved_line(line)
+	return line ~= nil and core.remove_unresolved(line)
 end
 
 function M.export_snapshot(path)
@@ -62,6 +78,9 @@ end
 -- These single-field prompts treat an empty answer as cancellation. All
 -- replacements share the target validation and save path used by PBEdit.
 function M.set_conditional_breakpoint()
+	if not core.can_edit() then
+		return false
+	end
 	local condition = vim.fn.input("[Condition] > ")
 	if condition == "" then
 		return false
@@ -70,6 +89,9 @@ function M.set_conditional_breakpoint()
 end
 
 function M.set_log_point()
+	if not core.can_edit() then
+		return false
+	end
 	local message = vim.fn.input("[Message] > ")
 	if message == "" then
 		return false
