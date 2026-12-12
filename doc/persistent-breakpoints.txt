@@ -8,8 +8,8 @@ Lua API                                           |persistent-breakpoints-api|
 ==============================================================================
 Setup                                           *persistent-breakpoints-setup*
 
-Install this plugin and nvim-dap on Neovim 0.12.x or 0.13.x. Call setup once,
-before using the commands or API. Both options below are optional. >lua
+Use Neovim 0.12.7 or 0.13.x with current nvim-dap. Call setup once before
+using the commands or API. Both options below are optional. >lua
 
     require("persistent-breakpoints").setup({
       save_dir = vim.fn.stdpath("data") .. "/nvim_checkpoints",
@@ -25,6 +25,14 @@ A relative save_dir is resolved at setup. The effective working directory
 Setup restores breakpoints in loaded files. Other files are restored as they
 load. A directory change during debugging is deferred until the session ends.
 Breakpoint changes made in the meantime still belong to the original project.
+
+Set breakpoints in a named file buffer. Quickfix, terminal, unnamed and URI
+buffers are skipped. During Run to Cursor, edits and automatic saves pause
+until nvim-dap restores its signs. Lists and exports use the last captured
+project snapshot during that interval.
+
+The load hook runs after placement. It may open another buffer. The plugin
+reselects the target for each placement and rejects nested breakpoint edits.
 
 ==============================================================================
 Commands                                     *persistent-breakpoints-commands*
@@ -44,6 +52,9 @@ Commands                                     *persistent-breakpoints-commands*
         all three empty for an ordinary breakpoint. Escape cancels the edit.
         Supply an unresolved line number from this file to use its saved fields
         and move it to the cursor. Accepting replaces any breakpoint there.
+        If joining lines puts different breakpoints on one line, the plugin
+        keeps the previous snapshot for that file. Use |:PBExport| to save a
+        copy, then |:PBEdit| on the joined line to resolve the conflict.
 
 :PBList                                                              *:PBList*
         List project breakpoints in quickfix, sorted by filename and line.
@@ -87,6 +98,11 @@ toggle_breakpoint(), set_conditional_breakpoint(), set_log_point(),
 edit_breakpoint([saved_line]), remove_unresolved(saved_line), and
 clear_all_breakpoints() perform the corresponding command actions above.
 
+Edit, clear and save functions return true on success and false on cancellation,
+an unsupported target, a blocked operation or a save failure. An edit can be
+live in DAP even when saving fails. Use |:PBDiff| and |:PBExport| before
+quitting with unsaved edits. Invalid Lua argument types may raise errors.
+
 breakpoints_changed_in_current_buffer()
         Call after changing breakpoints directly through DAP to start tracking
         the current file and save its live breakpoints. Writes, unloads, and
@@ -100,10 +116,14 @@ store_breakpoints([clear])
 load_breakpoints()
         Reconcile the effective working directory and apply pending entries to
         loaded files. Within the same project this uses the in-memory snapshot.
+        Returns false if blocked or the destination cannot be loaded. A true
+        result can include individual unresolved lines.
 
 reload_breakpoints()
         Save pending changes before rereading the owned store and restoring
         loaded files. An active debug session or failed save prevents reload.
+        Returns true on success, false if blocked or reading fails. A failed
+        reload preserves the last successful baseline for later retries.
 
 snapshot()
         Return a copy of the current file-to-breakpoints map and the owned
@@ -114,7 +134,9 @@ snapshot()
             print(path, vim.inspect(points))
 <
 list_breakpoints(), diff_breakpoints(), export_snapshot(path)
-        Lua equivalents of |:PBList|, |:PBDiff|, and |:PBExport|. An export
-        error raises a Lua error, so a caller can catch it with pcall().
+        Lua equivalents of |:PBList|, |:PBDiff|, and |:PBExport|. Listing and
+        exporting return no values. A comparison returns true when it runs,
+        including when there are no differences, or false on a read failure.
+        Export errors raise Lua errors that callers can catch with pcall().
 
  vim:tw=78:ts=8:noet:ft=help:norl:
