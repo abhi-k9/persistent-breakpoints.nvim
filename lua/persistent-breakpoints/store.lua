@@ -1,23 +1,44 @@
 -- Bounded JSON storage with validation, optimistic concurrency and atomic replace.
 local M, uv = {}, vim.uv
 local LIMIT = 4 * 1024 * 1024
+local MAX_LINE = 2147483647
+local FILE_MODE = 384 -- 0600
+local DIRECTORY_MODE = 448 -- 0700
 
-local function absolute(path)
+---@class PBFields
+---@field condition? string
+---@field hitCondition? string
+---@field logMessage? string
+
+---@class PBBreakpoint: PBFields
+---@field line integer One-based source line.
+
+---@alias PBSnapshot table<string, PBBreakpoint[]>
+
+---@class PBStore
+---@field root string
+---@field path string
+---@field peek fun(): PBSnapshot?, string?, string?, string?
+---@field load fun(): PBSnapshot?, string?
+---@field save fun(data: PBSnapshot): boolean, string?
+
+function M.absolute(path)
 	-- Store keys can come from POSIX, Windows drive or UNC paths. Validate the
 	-- form without consulting the host filesystem or changing the filename.
 	return type(path) == "string"
 		and not path:find("%z")
-		and (path:sub(1, 1) == "/" or path:match("^%a:[/\\]") or path:sub(1, 2) == "\\\\")
+		and (path:sub(1, 1) == "/" or path:match("^%a:[/\\]") ~= nil or path:sub(1, 2) == "\\\\")
 end
 
 -- Build a fresh file map from decoded JSON or a live DAP snapshot. Copy only
 -- fields a future session can restore. Sorting by line lets capture compare
 -- snapshots even if DAP returned signs in a different order.
+---@return PBSnapshot
 function M.validate(data)
 	assert(type(data) == "table" and (not vim.islist(data) or next(data) == nil), "expected file map")
 	local result = {}
 	for path, list in pairs(data) do
-		assert(absolute(path), "breakpoint filename must be absolute")
+		assert(M.absolute(path), "breakpoint filename must be absolute")
 		assert(type(list) == "table" and (vim.islist(list) or next(list) == nil), "expected breakpoint list")
 		result[path] = {}
 		local lines = {}
@@ -26,7 +47,7 @@ function M.validate(data)
 				type(bp) == "table"
 					and type(bp.line) == "number"
 					and bp.line >= 1
-					and bp.line <= 2147483647
+					and bp.line <= MAX_LINE
 					and bp.line % 1 == 0
 					and not lines[bp.line],
 				"invalid/duplicate breakpoint line"
@@ -88,7 +109,7 @@ end
 -- existing backup if the user picks the same name twice.
 function M.export(path, data)
 	local encoded = vim.json.encode(data)
-	local fd = assert(uv.fs_open(path, "wx", 384))
+	local fd = assert(uv.fs_open(path, "wx", FILE_MODE))
 	local ok, err = pcall(write_all, fd, encoded)
 	local closed, close_err = uv.fs_close(fd)
 	if not ok or not closed then
@@ -103,10 +124,50 @@ function M.identity(cwd)
 	return vim.fs.normalize(uv.fs_realpath(cwd) or cwd, { expand_env = false })
 end
 
+-- All writers hold the lock through the stale-data check and replacement.
+-- Only the process that acquired the lock may remove it.
+local function with_lock(directory, path, commit)
+	if not uv.fs_lstat(directory) then
+		vim.fn.mkdir(directory, "p", DIRECTORY_MODE)
+	end
+	assert((uv.fs_lstat(directory) or {}).type == "directory", "store directory must not be a symlink")
+	local lock = assert(uv.fs_open(path, "wx", FILE_MODE))
+	local ok, err = pcall(commit)
+	uv.fs_close(lock)
+	uv.fs_unlink(path)
+	if not ok then
+		error(err, 0)
+	end
+end
+
+-- Verify the closed sibling before rename. A failed read can still cancel
+-- the operation here. Once rename succeeds the replacement is committed.
+local function replace(path, encoded)
+	local fd, temporary = uv.fs_mkstemp(path .. ".tmp-XXXXXX")
+	assert(fd, temporary)
+	local ok, err = pcall(function()
+		write_all(fd, encoded)
+		local closed, close_err = uv.fs_close(fd)
+		fd = nil
+		assert(closed, close_err)
+		assert(read(temporary) == encoded, "store verification failed")
+		assert(uv.fs_rename(temporary, path))
+	end)
+	if not ok then
+		if fd then
+			uv.fs_close(fd)
+		end
+		uv.fs_unlink(temporary)
+		error(err, 0)
+	end
+end
+
+---@return PBStore
 function M.new(directory, cwd)
 	local root = M.identity(cwd)
-	assert(absolute(root), "project root must be absolute")
+	assert(M.absolute(root), "project root must be absolute")
 	local legacy = cwd:gsub(vim.fn.has("win32") == 1 and "[:/\\]" or "/", "_")
+	local legacy_path = directory .. "/" .. legacy .. ".json"
 	-- Hash the full root because replacing separators with underscores can
 	-- give distinct projects the same legacy filename.
 	local self = { root = root, path = directory .. "/v1-" .. vim.fn.sha256(root) .. ".json" }
@@ -118,12 +179,14 @@ function M.new(directory, cwd)
 		local raw = read(self.path)
 		if raw then
 			local envelope = vim.json.decode(raw)
-			assert(type(envelope) == "table" and envelope.version == 1 and envelope.root == root,
-				"unknown schema or project identity")
+			assert(
+				type(envelope) == "table" and envelope.version == 1 and envelope.root == root,
+				"unknown schema or project identity"
+			)
 			return M.validate(envelope.breakpoints), raw
 		end
 		-- Legacy names are inherently ambiguous. Never modify/delete that source.
-		local old = read(directory .. "/" .. legacy .. ".json")
+		local old = read(legacy_path)
 		return old and M.validate(vim.json.decode(old)) or {}, nil, old
 	end
 
@@ -136,69 +199,42 @@ function M.new(directory, cwd)
 		return data, nil, raw, old
 	end
 
-	-- Loading accepts the bytes as this editor's starting point. A failed
-	-- load disables saving until a later load succeeds.
+	-- A failed first load blocks writes. A failed reload keeps the previous
+	-- baseline so an unchanged file can be saved after a transient read error.
 	function self.load()
-		local data, err
-		data, err, baseline, legacy_baseline = self.peek()
-		loaded = data ~= nil
+		local data, err, raw, old = self.peek()
+		if data then
+			baseline, legacy_baseline, loaded = raw, old, true
+		end
 		return data, err
+	end
+
+	local function check_baseline()
+		assert(
+			read(self.path) == baseline,
+			"store changed in another editor. Export with :PBExport <file> before quitting"
+		)
+		if baseline == nil then
+			assert(
+				read(legacy_path) == legacy_baseline,
+				"legacy store changed during migration. Export with :PBExport <file> before quitting"
+			)
+		end
 	end
 
 	function self.save(data)
 		if not loaded then
 			return false, "store could not be loaded; repair it before saving"
 		end
-		local lock, temporary, fd
 		local ok, err = pcall(function()
 			local encoded = vim.json.encode({ version = 1, root = root, breakpoints = M.validate(data) })
 			assert(#encoded <= LIMIT, "breakpoint store exceeds 4 MiB")
-			local stat = uv.fs_lstat(directory)
-			if not stat then
-				vim.fn.mkdir(directory, "p", 448)
-			end
-			assert((uv.fs_lstat(directory) or {}).type == "directory", "store directory must not be a symlink")
-			-- Hold the lock from the stale-writer check through rename and readback.
-			-- Otherwise two editors could both validate against the same old bytes.
-			lock = assert(uv.fs_open(self.path .. ".lock", "wx", 384))
-			assert(
-				read(self.path) == baseline,
-				"store changed in another editor. Export with :PBExport <file> before quitting"
-			)
-			if baseline == nil then
-				-- Until the first versioned save, another editor could still
-				-- have edited the legacy file we imported.
-				assert(
-					read(directory .. "/" .. legacy .. ".json") == legacy_baseline,
-					"legacy store changed during migration. Export with :PBExport <file> before quitting"
-				)
-			end
-			local opened, path = uv.fs_mkstemp(self.path .. ".tmp-XXXXXX")
-			assert(opened, path)
-			fd, temporary = opened, path
-			write_all(fd, encoded)
-			local closed, close_err = uv.fs_close(fd)
-			fd = nil
-			assert(closed, close_err)
-			-- A sibling can be renamed over the destination in one operation.
-			-- Unlinking the old store first would lose it if the rename failed.
-			assert(uv.fs_rename(temporary, self.path))
-			temporary = nil
-			assert(read(self.path) == encoded, "store verification failed")
-			baseline = encoded
+			with_lock(directory, self.path .. ".lock", function()
+				check_baseline()
+				replace(self.path, encoded)
+				baseline, legacy_baseline = encoded, nil
+			end)
 		end)
-		-- Release only resources this save acquired. In particular, failure
-		-- to acquire the lock leaves the other writer's lock file in place.
-		if fd then
-			uv.fs_close(fd)
-		end
-		if temporary then
-			uv.fs_unlink(temporary)
-		end
-		if lock then
-			uv.fs_close(lock)
-			uv.fs_unlink(self.path .. ".lock")
-		end
 		return ok, not ok and tostring(err) or nil
 	end
 	return self

@@ -31,7 +31,11 @@ function M.edit_breakpoint(source_line)
 	-- Stage all three answers before changing DAP so Escape cancels the whole edit.
 	local fields = {}
 	local cancel = string.char(27)
-	for _, field in ipairs({ { "condition", "Condition" }, { "hitCondition", "Hit count" }, { "logMessage", "Log message" } }) do
+	for _, field in ipairs({
+		{ "condition", "Condition" },
+		{ "hitCondition", "Hit count" },
+		{ "logMessage", "Log message" },
+	}) do
 		local key, label = unpack(field)
 		local value = vim.fn.input({ prompt = label .. ": ", default = current[key] or "", cancelreturn = cancel })
 		if value == cancel then
@@ -55,24 +59,22 @@ function M.export_snapshot(path)
 	vim.notify("Exported breakpoints to " .. path)
 end
 
--- These single-field prompts treat an empty answer as cancellation. After a
--- successful DAP call, changed() enrolls the current buffer in persistence.
+-- These single-field prompts treat an empty answer as cancellation. All
+-- replacements share the target validation and save path used by PBEdit.
 function M.set_conditional_breakpoint()
 	local condition = vim.fn.input("[Condition] > ")
 	if condition == "" then
-		return
+		return false
 	end
-	require("dap").set_breakpoint(condition)
-	return core.changed()
+	return core.set_breakpoint({ condition = condition })
 end
 
 function M.set_log_point()
 	local message = vim.fn.input("[Message] > ")
 	if message == "" then
-		return
+		return false
 	end
-	require("dap").set_breakpoint(nil, nil, message)
-	return core.changed()
+	return core.set_breakpoint({ logMessage = message })
 end
 
 return M
