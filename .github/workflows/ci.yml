@@ -51,9 +51,21 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7 # v1.6.1
+        if: runner.os != 'Windows'
         with:
           neovim: true
           version: ${{ matrix.nvim }}
+      - name: Install Neovim with native Windows archive tools
+        if: runner.os == 'Windows'
+        working-directory: ${{ runner.temp }}
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/neovim/neovim/releases/download/${{ matrix.nvim }}/nvim-win64.zip" -OutFile nvim.zip
+          if ((Get-FileHash nvim.zip).Hash -ne '9d740f043722c2c400d36d8ca3fd2e56b8b4438c2dc52e4070111a91194537b8') {
+            throw 'Neovim archive checksum mismatch'
+          }
+          Expand-Archive -Path nvim.zip -DestinationPath .
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:RUNNER_TEMP\nvim-win64\bin"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: nvim-lua/plenary.nvim
