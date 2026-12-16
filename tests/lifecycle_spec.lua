@@ -723,6 +723,39 @@ describe("persistent breakpoint lifecycle", function()
 		assert.equals("external", api.snapshot()[root .. "/one.lua"][1].condition)
 	end)
 
+	it("checks empty switches once and skips repeated reads of a failed destination on buffer events", function()
+		local other = root .. "/other"
+		vim.fn.mkdir(other)
+		local store = Store.new(root .. "/store", root)
+		vim.fn.mkdir(root .. "/store")
+		vim.fn.writefile({ "broken" }, store.path)
+		local bps = require("dap.breakpoints")
+		local get, read, scans, reads = bps.get, vim.uv.fs_read, 0, 0
+		bps.get = function(buf)
+			if not buf then
+				scans = scans + 1
+			end
+			return get(buf)
+		end
+		vim.uv.fs_read = function(...)
+			reads = reads + 1
+			return read(...)
+		end
+		local ok, err = pcall(function()
+			vim.cmd.cd(other)
+			assert.equals(1, scans)
+			vim.cmd.cd(root)
+			for i = 1, 5 do
+				buffer("extra" .. i .. ".lua")
+				assert.is_false(api.toggle())
+			end
+			assert.equals(2, scans)
+			assert.equals(1, reads)
+		end)
+		bps.get, vim.uv.fs_read = get, read
+		assert(ok, err)
+	end)
+
 	it("requires explicit adoption before replacing an untracked DAP sign", function()
 		local buf = buffer("raw.lua")
 		dap.set_breakpoint("raw")

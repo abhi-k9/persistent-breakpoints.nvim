@@ -153,7 +153,7 @@ local function capture(buf, adopt, leaving)
 			complete = false
 		end
 	end
-	return complete
+	return complete, next(all) ~= nil
 end
 
 local function flush()
@@ -175,8 +175,10 @@ end
 -- Reload and switch both clear all live signs. Check for untracked edits
 -- first, even when the plugin has no tracked buffers of its own.
 local function prepare_replacement()
-	local complete = capture(nil, false, true)
-	return flush() and complete
+	-- dap.clear_breakpoints() enumerates all signs again to notify adapters.
+	-- Skip that call when the preflight already established there are none.
+	local complete, has_signs = capture(nil, false, true)
+	return flush() and complete, has_signs
 end
 
 local function save(buf, adopt)
@@ -207,6 +209,7 @@ local function refresh(buf)
 		return false
 	end
 	local cwd = vim.fn.getcwd()
+	local has_signs
 	if project then
 		if same_root(cwd) then
 			project.blocked, project.pinned = nil, nil
@@ -230,7 +233,9 @@ local function refresh(buf)
 		-- The cwd has already changed. Only this transition can finish the
 		-- source save before the destination takes ownership of the signs.
 		project.pinned = nil
-		if not prepare_replacement() then
+		local ready
+		ready, has_signs = prepare_replacement()
+		if not ready then
 			project.blocked = cwd
 			warn(recovery(cwd))
 			return false
@@ -249,7 +254,7 @@ local function refresh(buf)
 		end
 		warn(message .. "Repair the store for " .. candidate.root .. ". Use :PBExport <file> before quitting")
 	end
-	if project then
+	if has_signs then
 		Debugger.clear()
 	end
 	own(candidate, loaded or {})
@@ -338,7 +343,11 @@ function M.reload()
 	if not project then
 		return M.setup()
 	end
-	if not editable() or Debugger.active() or not prepare_replacement() then
+	if not editable() or Debugger.active() then
+		return false
+	end
+	local ready, has_signs = prepare_replacement()
+	if not ready then
 		return false
 	end
 	local loaded, err = project.store.load()
@@ -346,7 +355,9 @@ function M.reload()
 		warn(err)
 		return false
 	end
-	Debugger.clear()
+	if has_signs then
+		Debugger.clear()
+	end
 	own(project.store, loaded)
 	apply()
 	return true
