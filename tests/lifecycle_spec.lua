@@ -567,6 +567,232 @@ describe("persistent breakpoint lifecycle", function()
 		vim.api.nvim_set_current_dir(root)
 		assert.equals(1, #points(buf))
 	end)
+
+	it("freezes the original store across every edit and keeps recovery available until repair", function()
+		local public = require("persistent-breakpoints.api")
+		local first = buffer("one.lua")
+		local name = vim.api.nvim_buf_get_name(first)
+		local other = root .. "/other"
+		vim.fn.mkdir(other)
+		local dest = Store.new(root .. "/store", other)
+		assert.is_true(public.set_breakpoint({ condition = "keep" }))
+		local original, path = public.snapshot()
+		local bytes = vim.fn.readblob(path)
+		vim.fn.writefile({ "{bad" }, dest.path)
+		vim.cmd.cd(other)
+		local second = buffer("other/two.lua")
+		vim.fn.input = function()
+			error("ownership must be checked before prompting")
+		end
+		for _, command in ipairs({
+			"PBClearAllBreakpoints",
+			"PBToggleBreakpoint",
+			"PBSetConditionalBreakpoint",
+			"PBSetLogPoint",
+			"PBEdit",
+			"PBRemoveUnresolved 1",
+		}) do
+			vim.cmd(command)
+		end
+		for _, operation in ipairs({
+			public.clear_all_breakpoints,
+			public.toggle_breakpoint,
+			public.set_conditional_breakpoint,
+			public.set_log_point,
+			public.edit_breakpoint,
+			public.breakpoints_changed_in_current_buffer,
+			public.reload_breakpoints,
+			public.store_breakpoints,
+			api.save,
+		}) do
+			assert.is_false(operation())
+		end
+		assert.is_false(public.set_breakpoint({ condition = "wrong" }))
+		assert.is_false(public.store_breakpoints(true))
+		assert.is_false(public.remove_unresolved(1))
+		assert.equals(0, #points(second))
+		assert.equals("keep", points(first)[1].condition)
+		assert.same(original, public.snapshot())
+		assert.equals(path, select(2, public.snapshot()))
+		assert.same(bytes, vim.fn.readblob(path))
+		assert.same({ "{bad" }, vim.fn.readfile(dest.path))
+		local messages = table.concat(notices)
+		for _, part in ipairs({ other, ":PBExport", "load_breakpoints", "still belong to " .. root }) do
+			assert.is_truthy(messages:find(part, 1, true))
+		end
+		vim.cmd.PBList()
+		assert.equals(first, vim.fn.getqflist()[1].bufnr)
+		vim.cmd.cclose()
+		vim.cmd.PBDiff()
+		assert.equals(0, #vim.fn.getqflist())
+		vim.cmd("PBExport recovery.json")
+		assert.same(original, vim.json.decode(vim.fn.readfile("recovery.json")[1]))
+
+		-- Starting a debug session after the failure cannot grant edit rights.
+		dap.sessions()[98765] = { children = {} }
+		assert.is_false(public.load_breakpoints())
+		assert.is_false(public.clear_all_breakpoints())
+		dap.sessions()[98765] = nil
+		vim.fn.writefile({ vim.json.encode({ version = 1, root = dest.root, breakpoints = {} }) }, dest.path)
+		assert.is_true(public.load_breakpoints())
+		assert.equals(0, #points(first))
+		assert.is_true(public.toggle_breakpoint())
+		assert.same({ [other .. "/two.lua"] = { { line = 1 } } }, dest.load())
+		vim.cmd.cd(root)
+		assert.same(bytes, vim.fn.readblob(path))
+		assert.equals(original[name][1].condition, points(first)[1].condition)
+	end)
+
+	it("protects unresolved entries and rejects wrong identities and newer schemas in local directories", function()
+		local buf = buffer("one.lua")
+		local saved = { [root .. "/one.lua"] = { { line = 9, condition = "pending" } } }
+		local source = seed(saved)
+		restart()
+		local dest = root .. "/other"
+		vim.fn.mkdir(dest)
+		local store = Store.new(root .. "/store", dest)
+		local first = vim.api.nvim_get_current_win()
+		vim.cmd.split()
+		for _, envelope in ipairs({
+			{ version = 2, root = dest, breakpoints = {} },
+			{ version = 1, root = root, breakpoints = {} },
+		}) do
+			vim.fn.writefile({ vim.json.encode(envelope) }, store.path)
+			vim.cmd.lcd(dest)
+			assert.is_false(api.remove_unresolved(9))
+			assert.is_false(api.set_breakpoint({}, 9))
+			assert.is_false(api.clear())
+			assert.same(saved, source.load())
+			vim.cmd.lcd(root)
+			assert.equals("pending", api.unresolved(buf, 9).condition)
+		end
+		vim.cmd.close()
+		assert.equals(first, vim.api.nvim_get_current_win())
+		vim.cmd.tabnew()
+		vim.cmd.tcd(dest)
+		assert.is_false(api.clear())
+		vim.cmd.tabclose()
+		assert.is_true(api.remove_unresolved(9))
+		assert.same({}, source.load())
+	end)
+
+	it("retries a locked source without writing destination signs to it", function()
+		local first = buffer("one.lua")
+		api.toggle()
+		local _, path = api.snapshot()
+		local lock = path .. ".lock"
+		vim.fn.writefile({ "busy" }, lock)
+		vim.api.nvim_win_set_cursor(0, { 2, 0 })
+		assert.is_false(api.set_breakpoint({ logMessage = "pending" }))
+		vim.fn.mkdir(root .. "/other")
+		vim.cmd.cd(root .. "/other")
+		buffer("other/two.lua")
+		assert.is_false(api.clear())
+		assert.is_false(api.toggle())
+		assert.equals(2, #points(first))
+		local pending = api.snapshot()
+		assert.equals("pending", pending[root .. "/one.lua"][2].logMessage)
+		assert.equals(1, #Store.new(root .. "/store", root).load()[root .. "/one.lua"])
+		vim.fn.delete(lock)
+		vim.api.nvim_exec_autocmds("SessionLoadPost", {})
+		assert.same(pending, Store.new(root .. "/store", root).load())
+		assert.equals(0, #points(first))
+		assert.same({}, api.snapshot())
+	end)
+
+	it("rejects changes after a missed directory event and preserves raw DAP edits during recovery", function()
+		local buf = buffer("one.lua")
+		assert.is_true(api.toggle())
+		local saved = api.snapshot()
+		local other = root .. "/other"
+		vim.fn.mkdir(other)
+		local dest = Store.new(root .. "/store", other)
+		vim.fn.writefile({ "broken" }, dest.path)
+		vim.cmd.cd({ args = { other }, mods = { noautocmd = true } })
+		assert.is_false(api.clear())
+		assert.is_false(api.refresh())
+		dap.set_breakpoint("external")
+		vim.api.nvim_exec_autocmds("BufWritePost", { buffer = buf })
+		vim.fn.delete(dest.path)
+		assert.is_false(api.refresh())
+		assert.same(saved, api.snapshot())
+		assert.same(saved, Store.new(root .. "/store", root).load())
+		assert.equals("external", points(buf)[1].condition)
+		vim.cmd.cd(root)
+		assert.is_true(api.save())
+		assert.equals("external", api.snapshot()[root .. "/one.lua"][1].condition)
+	end)
+
+	it("checks empty switches once and skips repeated reads of a failed destination on buffer events", function()
+		local other = root .. "/other"
+		vim.fn.mkdir(other)
+		local store = Store.new(root .. "/store", root)
+		vim.fn.mkdir(root .. "/store")
+		vim.fn.writefile({ "broken" }, store.path)
+		local bps = require("dap.breakpoints")
+		local get, read, scans, reads = bps.get, vim.uv.fs_read, 0, 0
+		bps.get = function(buf)
+			if not buf then
+				scans = scans + 1
+			end
+			return get(buf)
+		end
+		vim.uv.fs_read = function(...)
+			reads = reads + 1
+			return read(...)
+		end
+		local ok, err = pcall(function()
+			vim.cmd.cd(other)
+			assert.equals(1, scans)
+			vim.cmd.cd(root)
+			for i = 1, 5 do
+				buffer("extra" .. i .. ".lua")
+				assert.is_false(api.toggle())
+			end
+			assert.equals(2, scans)
+			assert.equals(1, reads)
+		end)
+		bps.get, vim.uv.fs_read = get, read
+		assert(ok, err)
+	end)
+
+	it("requires explicit adoption before replacing an untracked DAP sign", function()
+		local buf = buffer("raw.lua")
+		dap.set_breakpoint("raw")
+		assert.is_false(api.reload())
+		vim.fn.mkdir(root .. "/other")
+		vim.cmd.cd(root .. "/other")
+		assert.is_false(api.store_all())
+		assert.equals("raw", points(buf)[1].condition)
+		vim.cmd.cd(root)
+		assert.is_true(api.store_all())
+		vim.cmd.cd(root .. "/other")
+		assert.equals(0, #points(buf))
+		vim.cmd.cd(root)
+		assert.equals("raw", points(buf)[1].condition)
+	end)
+
+	it("keeps debugger ownership through cwd changes only until the final disconnect", function()
+		local first = buffer("one.lua")
+		api.toggle()
+		local _, path = api.snapshot()
+		local other = root .. "/other"
+		vim.fn.mkdir(other)
+		dap.sessions()[98765] = { children = {}, set_breakpoints = function() end }
+		vim.cmd.cd(other)
+		local second = buffer("other/two.lua")
+		assert.is_true(api.set_breakpoint({ hitCondition = "5" }))
+		assert.equals(path, select(2, api.snapshot()))
+		assert.equals("5", Store.new(root .. "/store", root).load()[other .. "/two.lua"][1].hitCondition)
+		dap.sessions()[98765] = nil
+		dap.listeners.after.disconnect.persistent_breakpoints()
+		assert.is_false(api.clear())
+		assert.is_true(vim.wait(1000, function()
+			return #points(first) == 0 and #points(second) == 0
+		end))
+		assert.same({}, api.snapshot())
+		assert.is_true(api.toggle())
+	end)
 	it("defers project switching during debugging and uses public DAP restore notifications", function()
 		local buf = buffer("a.cpp")
 		api.toggle()

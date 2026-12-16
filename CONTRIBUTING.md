@@ -21,7 +21,15 @@ flowchart LR
 
 - **Ownership.** One editor owns one project at a time. Before switching,
   save the current project and read the destination. Active sessions defer
-  the switch. A rejected save or unreadable destination preserves live signs.
+  the switch and pin edits to the original owner. A rejected save or unreadable
+  destination freezes the old snapshot. Check `owns_edits()` before mutations,
+  including automatic captures. Only `prepare_replacement()` can finish the
+  source save while switching. A retry compares live signs with the frozen
+  snapshot before clearing DAP. Exercise both the retained and repaired states.
+- **Interactive edits.** `input()` processes scheduled callbacks. Capture the
+  target once in `core.edit_target()` and validate each answer in `api.lua`
+  before asking another question or calling the setter. Keep partial answers
+  out of DAP. The prompt tests use `CmdlineEnter` and scheduled keystrokes.
 - **Capture.** The project maps absolute paths to lists of one-based positions.
   A tracked buffer remembers its previous path for renames. Preserve unloaded
   files and unresolved entries. A write or unload reads one buffer. Exit
@@ -78,7 +86,8 @@ nvim --headless --noplugin -u tests/minimal_init.lua \
 The [workflow](.github/workflows/ci.yml) runs all suites on Linux with Neovim
 0.12.7 and 0.13.0. Each version runs against the pinned nvim-dap commit
 `cfa2d58f4537aca6ca83e2de1a0d9f1491121264` and current `master`. Windows and
-macOS run the storage suite on 0.13.0. If an upstream change causes a failure,
+macOS run the storage suite on 0.13.0. The macOS job uses the standard Intel
+pool to avoid Arm64 runner capacity cancellations. If an upstream change causes a failure,
 compare the two DAP jobs and check structured enumeration and Run to Cursor.
 
 ## Pull requests

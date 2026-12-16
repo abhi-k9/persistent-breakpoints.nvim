@@ -42,7 +42,9 @@ jobs:
           - os: windows-latest
             nvim: v0.13.0
             dap: current
-          - os: macos-latest
+          # Use the x64 pool for native storage checks. GitHub can cancel
+          # queued Arm64 jobs without assigning a runner at peak capacity.
+          - os: macos-26-intel
             nvim: v0.13.0
             dap: current
     env:

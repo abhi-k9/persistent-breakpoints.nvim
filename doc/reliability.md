@@ -35,7 +35,28 @@ commands; relative persisted filenames and NUL are rejected.
 During any DAP session, cwd switching is deferred with a warning and edits still
 belong to the original project. After termination/disconnect, a scheduled refresh
 or subsequent buffer/directory event reconciles cwd. Failed saves and unreadable
-destinations also prevent destructive project switches.
+destinations block edits, including clear, even if a debugger starts later.
+
+### Recover a failed project switch
+
+Suppose you change from A to B and the warning names A as the owner. DAP still
+shows A's signs. `:PBList`, `:PBDiff` and `:PBExport` use A's last snapshot,
+including any changes awaiting a successful write. Opening more files in B
+doesn't retry the damaged store. Edits, reload and explicit saves return false.
+
+1. Export pending changes to a new file. For a conflict in A, review the
+   differences and follow the multiple-editor recovery steps below.
+2. To keep working in A, return to its directory. Review any direct DAP edits.
+   To adopt untracked file breakpoints, call `store_breakpoints()` there.
+3. To enter B, fix the reported error first. Back up malformed files before
+   repairing them. In B, run
+   `:lua require("persistent-breakpoints.api").load_breakpoints()`.
+   A directory or session refresh also retries. If signs changed during
+   recovery, return to A to review them before replacing them.
+
+On a failed **initial** load there is no previous project. You can still use
+live breakpoints and export them. Saving and clearing fail until the store
+loads successfully. Export unsaved edits before restarting.
 
 ### Using nvim-dap directly
 
@@ -60,6 +81,7 @@ The plugin rejects nested edits during restoration.
 
 | Symptom | Action |
 | --- | --- |
+| An edit reports that the target changed | Check the active window, file, cursor and working directory. Inspect the breakpoint again before retrying. Prompts discard all answers if another callback changes the buffer text, owner, live fields or unresolved source. |
 | A line join produced conflicting signs | Identical signs collapse into one saved entry. For different fields, the plugin retains the last good snapshot of that file. Export it if you need both records, then run `:PBEdit` on the joined line. Other files can still save. |
 | A breakpoint is marked `[unresolved]` | Open its file and run `:PBEdit {saved-line}` at a new location or `:PBRemoveUnresolved {saved-line}`. Later refreshes also retry lines when a file grows. |
 | Neovim requests a named file buffer | Open the source file or save the unnamed buffer first. Quickfix, terminal and virtual URI buffers lack a persistent file target. |
