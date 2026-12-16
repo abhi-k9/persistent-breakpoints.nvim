@@ -50,8 +50,13 @@ vim.keymap.set("n", "<F9>", "<cmd>PBToggleBreakpoint<CR>", { desc = "Toggle save
 | Remove one unresolved breakpoint | `:PBRemoveUnresolved {saved-line}` in its file |
 | Clear all breakpoints in the current project | `:PBClearAllBreakpoints` |
 
-Use a named file buffer to set breakpoints. During nvim-dap's **Run to
-Cursor**, the plugin keeps the last project snapshot and pauses edits until
+Use a named file buffer to set breakpoints. Press Escape or Ctrl-C to discard
+all answers. If the cursor, file, text, window, project or target breakpoint
+changes while you type, the plugin cancels the edit. Review the location and
+start the command again.
+
+During nvim-dap's **Run to Cursor**, the plugin keeps the last project
+snapshot and pauses edits until
 DAP restores the original signs. If you join two lines with different
 breakpoint fields, use `:PBEdit` on the joined line to choose the fields to
 keep. The previous snapshot for that file remains available via `:PBExport`.
@@ -112,7 +117,7 @@ git clone --depth 1 https://github.com/mfussenegger/nvim-dap.git "$deps/nvim-dap
 export PLENARY_PATH="$deps/plenary.nvim" DAP_PATH="$deps/nvim-dap"
 ```
 
-Run all three suites on each supported Neovim version. Each uses a temporary store.
+Run all suites on each supported Neovim version. Each uses a temporary store.
 
 ```sh
 nvim --headless --noplugin -u NONE -l tests/run.lua
@@ -120,4 +125,5 @@ nvim --headless --noplugin -u NONE -l tests/run.lua
 
 - For persistence and file errors, start with [store_spec.lua](tests/store_spec.lua).
 - For commands, sign movement, and restore events, start with [lifecycle_spec.lua](tests/lifecycle_spec.lua).
+- For scheduled changes during keyboard input, see [prompts_spec.lua](tests/prompts_spec.lua).
 - For a conflict between two editors and recovery on restart, start with [recovery_spec.lua](tests/recovery_spec.lua).

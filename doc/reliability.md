@@ -81,6 +81,7 @@ The plugin rejects nested edits during restoration.
 
 | Symptom | Action |
 | --- | --- |
+| An edit reports that the target changed | Check the active window, file, cursor and working directory. Inspect the breakpoint again before retrying. Prompts discard all answers if another callback changes the buffer text, owner, live fields or unresolved source. |
 | A line join produced conflicting signs | Identical signs collapse into one saved entry. For different fields, the plugin retains the last good snapshot of that file. Export it if you need both records, then run `:PBEdit` on the joined line. Other files can still save. |
 | A breakpoint is marked `[unresolved]` | Open its file and run `:PBEdit {saved-line}` at a new location or `:PBRemoveUnresolved {saved-line}`. Later refreshes also retry lines when a file grows. |
 | Neovim requests a named file buffer | Open the source file or save the unnamed buffer first. Quickfix, terminal and virtual URI buffers lack a persistent file target. |

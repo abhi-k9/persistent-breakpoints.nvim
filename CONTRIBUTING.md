@@ -26,6 +26,10 @@ flowchart LR
   including automatic captures. Only `prepare_replacement()` can finish the
   source save while switching. A retry compares live signs with the frozen
   snapshot before clearing DAP. Exercise both the retained and repaired states.
+- **Interactive edits.** `input()` processes scheduled callbacks. Capture the
+  target once in `core.edit_target()` and validate each answer in `api.lua`
+  before asking another question or calling the setter. Keep partial answers
+  out of DAP. The prompt tests use `CmdlineEnter` and scheduled keystrokes.
 - **Capture.** The project maps absolute paths to lists of one-based positions.
   A tracked buffer remembers its previous path for renames. Preserve unloaded
   files and unresolved entries. A write or unload reads one buffer. Exit

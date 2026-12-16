@@ -300,12 +300,6 @@ local function target_buffer()
 	return buf, name
 end
 
--- Interactive commands check before prompting. The setter rechecks the
--- target because the active buffer can change during an input callback.
-function M.can_edit()
-	return target_buffer() ~= nil
-end
-
 function M.changed()
 	local buf, name = target_buffer()
 	if not buf then
@@ -400,10 +394,59 @@ function M.remove_unresolved(line)
 	return save(buf)
 end
 
-function M.current_breakpoint()
-	M.setup()
-	local buf = vim.api.nvim_get_current_buf()
-	return Debugger.by_line(Debugger.get(buf)[buf] or {})[vim.api.nvim_win_get_cursor(0)[1]]
+-- input() runs the event loop. Keep the owner object as well as cwd so a
+-- switch away and back, a reload or a clear invalidates an outstanding edit.
+-- Only interactive operations pay for these buffer-local breakpoint reads.
+function M.edit_target(source_line)
+	local buf, name = target_buffer()
+	if not buf then
+		return
+	end
+	local owner, cwd = project, vim.fn.getcwd()
+	local win, cursor = vim.api.nvim_get_current_win(), vim.api.nvim_win_get_cursor(0)
+	local tick = vim.api.nvim_buf_get_changedtick(buf)
+	local source = source_line and M.unresolved(buf, source_line)
+	if source_line and not source then
+		notify("No unresolved breakpoint at line " .. source_line)
+		return
+	end
+
+	-- A join can leave several signs at the target. Compare every set of
+	-- fields, ignoring adapter verification updates while the prompt is open.
+	local function signs()
+		local result = {}
+		for _, bp in ipairs(Debugger.get(buf)[buf] or {}) do
+			if bp.line == cursor[1] or bp.line == source_line then
+				result[#result + 1] = {
+					line = bp.line,
+					condition = bp.condition,
+					hitCondition = bp.hitCondition,
+					logMessage = bp.logMessage,
+				}
+			end
+		end
+		return result
+	end
+	local original = signs()
+	local function unchanged()
+		if
+			project ~= owner
+			or vim.fn.getcwd() ~= cwd
+			or not editable()
+			or vim.api.nvim_get_current_win() ~= win
+			or vim.api.nvim_get_current_buf() ~= buf
+			or Debugger.filename(buf) ~= name
+			or vim.api.nvim_buf_get_changedtick(buf) ~= tick
+			or not vim.deep_equal(vim.api.nvim_win_get_cursor(0), cursor)
+			or (source_line and M.unresolved(buf, source_line) ~= source)
+			or not vim.deep_equal(signs(), original)
+		then
+			notify("Breakpoint edit cancelled because the target changed. Review the location and retry")
+			return false
+		end
+		return true
+	end
+	return source or original[#original] or {}, unchanged
 end
 
 ---@param fields PBFields

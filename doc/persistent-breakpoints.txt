@@ -46,6 +46,10 @@ reselects the target for each placement and rejects nested breakpoint edits.
 ==============================================================================
 Commands                                     *persistent-breakpoints-commands*
 
+Escape and CTRL-C cancel all prompts in an edit. A change to the window,
+buffer, filename, cursor, buffer text, project or target breakpoint during
+input cancels the edit. Check the location before trying again.
+
 :PBToggleBreakpoint                                      *:PBToggleBreakpoint*
         Add or remove a breakpoint on the cursor line and save the change.
 
@@ -106,6 +110,9 @@ the snake_case field names shown in |persistent-breakpoints-setup|.
 toggle_breakpoint(), set_conditional_breakpoint(), set_log_point(),
 edit_breakpoint([saved_line]), remove_unresolved(saved_line), and
 clear_all_breakpoints() perform the corresponding command actions above.
+
+set_conditional_breakpoint(true) also prompts for a hit count. Leave one
+answer empty to set just the other field. Two empty answers cancel.
 
 Edit, clear and save functions return true on success and false on cancellation,
 an unsupported target, a blocked operation or a save failure. An edit can be
