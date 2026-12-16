@@ -56,6 +56,13 @@ DAP restores the original signs. If you join two lines with different
 breakpoint fields, use `:PBEdit` on the joined line to choose the fields to
 keep. The previous snapshot for that file remains available via `:PBExport`.
 
+The effective working directory selects one project for the whole editor.
+During debugging, edits still belong to the original project. If saving that
+project or loading the next one fails, **edits and clear are blocked**.
+`:PBList`, `:PBDiff` and `:PBExport` still use the original project. Return
+to its directory, or repair the problem and retry the switch with
+`:lua require("persistent-breakpoints.api").load_breakpoints()`.
+
 If a save reports that another editor changed the store, keep the editor with
 the rejected save open. Run `:PBDiff` to inspect the differences, then
 `:PBExport {new-file}` to save its pending breakpoints before quitting. For

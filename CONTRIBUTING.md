@@ -21,7 +21,11 @@ flowchart LR
 
 - **Ownership.** One editor owns one project at a time. Before switching,
   save the current project and read the destination. Active sessions defer
-  the switch. A rejected save or unreadable destination preserves live signs.
+  the switch and pin edits to the original owner. A rejected save or unreadable
+  destination freezes the old snapshot. Check `owns_edits()` before mutations,
+  including automatic captures. Only `prepare_replacement()` can finish the
+  source save while switching. A retry compares live signs with the frozen
+  snapshot before clearing DAP. Exercise both the retained and repaired states.
 - **Capture.** The project maps absolute paths to lists of one-based positions.
   A tracked buffer remembers its previous path for renames. Preserve unloaded
   files and unresolved entries. A write or unload reads one buffer. Exit

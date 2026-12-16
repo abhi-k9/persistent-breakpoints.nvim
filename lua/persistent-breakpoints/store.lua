@@ -17,6 +17,7 @@ local DIRECTORY_MODE = 448 -- 0700
 
 ---@class PBStore
 ---@field root string
+---@field cwd string Original spelling, also used for legacy lookup.
 ---@field path string
 ---@field peek fun(): PBSnapshot?, string?, string?, string?
 ---@field load fun(): PBSnapshot?, string?
@@ -170,7 +171,7 @@ function M.new(directory, cwd)
 	local legacy_path = directory .. "/" .. legacy .. ".json"
 	-- Hash the full root because replacing separators with underscores can
 	-- give distinct projects the same legacy filename.
-	local self = { root = root, path = directory .. "/v1-" .. vim.fn.sha256(root) .. ".json" }
+	local self = { root = root, cwd = cwd, path = directory .. "/v1-" .. vim.fn.sha256(root) .. ".json" }
 	-- Remember the exact bytes from load or the last verified save. A missing
 	-- versioned store also needs a legacy baseline until migration completes.
 	local baseline, legacy_baseline, loaded = nil, nil, false

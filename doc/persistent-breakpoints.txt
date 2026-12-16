@@ -26,6 +26,15 @@ Setup restores breakpoints in loaded files. Other files are restored as they
 load. A directory change during debugging is deferred until the session ends.
 Breakpoint changes made in the meantime still belong to the original project.
 
+If the switch fails, edits and clear are blocked. |:PBList|, |:PBDiff| and
+|:PBExport| use the retained project. Return to its directory, or fix the
+reported storage problem and retry the switch with this command. >lua
+
+    require("persistent-breakpoints.api").load_breakpoints()
+<
+Review direct DAP edits in the original project before switching. To include
+untracked file breakpoints, call store_breakpoints() there.
+
 Set breakpoints in a named file buffer. Quickfix, terminal, unnamed and URI
 buffers are skipped. During Run to Cursor, edits and automatic saves pause
 until nvim-dap restores its signs. Lists and exports use the last captured

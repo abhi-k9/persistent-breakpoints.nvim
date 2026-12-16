@@ -14,6 +14,8 @@ local M = {}
 ---@field pending table<integer,table<integer,PBBreakpoint>> Unplaced records by buffer and line.
 ---@field dirty boolean A write is needed, including retries after a failed save.
 ---@field applying boolean
+---@field blocked? string Destination of a failed switch. Freeze the source until recovery.
+---@field pinned? string Effective cwd whose switch was deferred by an active debugger.
 ---@field deferred? boolean A refresh arrived during Run to Cursor.
 ---@field notices table<string,boolean>
 
@@ -24,8 +26,21 @@ local project
 local settings = {}
 local directory
 
-local function own(store, data)
-	project = { store = store, data = data, tracked = {}, pending = {}, dirty = false, applying = false, notices = {} }
+local function own(store, data, pinned)
+	project = {
+		store = store,
+		data = data,
+		tracked = {},
+		pending = {},
+		dirty = false,
+		applying = false,
+		notices = {},
+		pinned = pinned,
+	}
+end
+
+local function notify(message)
+	vim.notify("Breakpoint persistence: " .. message, vim.log.levels.WARN)
 end
 
 local function warn(message)
@@ -36,7 +51,28 @@ local function warn(message)
 		end
 		project.notices[message] = true
 	end
-	vim.notify("Breakpoint persistence: " .. message, vim.log.levels.WARN)
+	notify(message)
+end
+
+-- Check the effective cwd even if a window change skipped DirChanged. Only
+-- resolve aliases when the spelling differs from the original directory.
+local function same_root(cwd)
+	return cwd == project.store.cwd or Store.identity(cwd) == project.store.root
+end
+
+local function owns_edits()
+	if project.blocked then
+		return false
+	end
+	local cwd = vim.fn.getcwd()
+	return (project.pinned == cwd and Debugger.active()) or same_root(cwd)
+end
+
+local function recovery(cwd)
+	return (
+		"Cannot switch to %s. Breakpoints still belong to %s. Return there or repair the store and retry "
+		.. "with :lua require('persistent-breakpoints.api').load_breakpoints(). Use :PBExport <file> before quitting"
+	):format(cwd, project.store.root)
 end
 
 local function track(buf, name)
@@ -52,10 +88,21 @@ local function capture_buffer(buf, points)
 	if not old or not name or not vim.api.nvim_buf_is_loaded(buf) then
 		return true
 	end
-	local ok, normalized = pcall(Debugger.capture, name, points or {}, project.pending[buf])
+	local pending = project.pending[buf]
+	-- A retry may verify live signs but must not consume unresolved entries
+	-- or import edits made in another workspace into the retained snapshot.
+	local ok, normalized =
+		pcall(Debugger.capture, name, points or {}, project.blocked and vim.deepcopy(pending) or pending)
 	if not ok then
 		warn(tostring(normalized) .. ". Keeping the previous snapshot for " .. name)
 		return false
+	end
+	if project.blocked then
+		if name ~= old or not vim.deep_equal(normalized, project.data[old] or {}) then
+			warn("Live breakpoints changed in " .. name .. ". Return to " .. project.store.root .. " to review them")
+			return false
+		end
+		return true
 	end
 	if name ~= old then
 		project.data[old], project.tracked[buf], project.dirty = nil, name, true
@@ -71,26 +118,36 @@ end
 
 -- Local events read one buffer. Snapshot, reload, project switch and shutdown
 -- collect all tracked buffers once, including edits made directly through DAP.
-local function capture(buf, adopt)
+local function capture(buf, adopt, leaving)
 	if buf then
 		if not project.tracked[buf] then
 			return true
 		end
 		return capture_buffer(buf, Debugger.get(buf)[buf])
 	end
-	if not adopt and not next(project.tracked) then
+	if not leaving and not adopt and not next(project.tracked) then
 		return true
 	end
 	local all = Debugger.get()
-	if adopt then
+	local complete = true
+	if adopt or leaving then
 		for target in pairs(all) do
 			local name = Debugger.filename(target)
-			if name then
-				track(target, name)
+			if name and not project.tracked[target] then
+				if adopt then
+					track(target, name)
+				else
+					warn(
+						("Review untracked DAP breakpoints in %s. Call store_breakpoints() in %s to include them"):format(
+							name,
+							project.store.root
+						)
+					)
+					complete = false
+				end
 			end
 		end
 	end
-	local complete = true
 	for target in pairs(project.tracked) do
 		if not capture_buffer(target, all[target]) then
 			complete = false
@@ -99,22 +156,35 @@ local function capture(buf, adopt)
 	return complete
 end
 
-local function save(buf, adopt)
-	if project.applying or Debugger.temporary() then
-		return false
-	end
-	local complete = capture(buf, adopt)
+local function flush()
 	if project.dirty then
 		-- A problem in one buffer must not block writes for other files.
 		-- An incomplete capture still prevents a destructive reload or switch.
 		local ok, err = project.store.save(project.data)
 		if not ok then
-			warn(err .. ". Changes remain in memory")
+			warn(
+				project.store.root .. ": " .. err .. ". Changes remain in memory. Use :PBExport <file> before quitting"
+			)
 			return false
 		end
 		project.dirty, project.notices = false, {}
 	end
-	return complete
+	return true
+end
+
+-- Reload and switch both clear all live signs. Check for untracked edits
+-- first, even when the plugin has no tracked buffers of its own.
+local function prepare_replacement()
+	local complete = capture(nil, false, true)
+	return flush() and complete
+end
+
+local function save(buf, adopt)
+	if project.applying or Debugger.temporary() or not owns_edits() then
+		return false
+	end
+	local complete = capture(buf, adopt)
+	return flush() and complete
 end
 
 function M.save()
@@ -138,15 +208,31 @@ local function refresh(buf)
 	end
 	local cwd = vim.fn.getcwd()
 	if project then
-		if project.store.root == Store.identity(cwd) then
+		if same_root(cwd) then
+			project.blocked, project.pinned = nil, nil
 			apply(buf)
 			return true
 		end
-		if Debugger.active() then
-			warn("project switch deferred while debugging. Breakpoints still belong to " .. project.store.root)
+		-- A failed switch is retried explicitly or on a workspace event.
+		-- Opening more buffers there must not keep reading a broken store.
+		if buf and project.blocked == cwd then
 			return false
 		end
-		if not save() then
+		if Debugger.active() then
+			if project.blocked then
+				warn(recovery(cwd))
+			else
+				project.pinned = cwd
+				warn("project switch deferred while debugging. Breakpoints still belong to " .. project.store.root)
+			end
+			return false
+		end
+		-- The cwd has already changed. Only this transition can finish the
+		-- source save before the destination takes ownership of the signs.
+		project.pinned = nil
+		if not prepare_replacement() then
+			project.blocked = cwd
+			warn(recovery(cwd))
 			return false
 		end
 	end
@@ -155,10 +241,13 @@ local function refresh(buf)
 	local candidate = Store.new(directory, cwd)
 	local loaded, err = candidate.load()
 	if not loaded then
-		warn(err .. ". Store left untouched")
+		local message = candidate.path .. ": " .. err .. ". Store left untouched. "
 		if project then
+			project.blocked = cwd
+			warn(message .. recovery(cwd))
 			return false
 		end
+		warn(message .. "Repair the store for " .. candidate.root .. ". Use :PBExport <file> before quitting")
 	end
 	if project then
 		Debugger.clear()
@@ -189,6 +278,10 @@ local function editable()
 	end
 	if Debugger.temporary() then
 		warn("wait for Run to Cursor to finish before editing breakpoints")
+		return false
+	end
+	if not owns_edits() then
+		notify("Edit cancelled. " .. recovery(vim.fn.getcwd()))
 		return false
 	end
 	return true
@@ -239,11 +332,11 @@ function M.clear()
 	-- Commit the empty map first so a rejected clear leaves live signs intact.
 	local ok, err = project.store.save({})
 	if not ok then
-		warn(err .. ". Clear cancelled")
+		notify(project.store.root .. ": " .. err .. ". Clear cancelled")
 		return false
 	end
 	Debugger.clear()
-	own(project.store, {})
+	own(project.store, {}, project.pinned)
 	return true
 end
 
@@ -251,7 +344,7 @@ function M.reload()
 	if not project then
 		return M.setup()
 	end
-	if not editable() or Debugger.active() or not save() then
+	if not editable() or Debugger.active() or not prepare_replacement() then
 		return false
 	end
 	local loaded, err = project.store.load()
@@ -277,7 +370,7 @@ function M.snapshot()
 	M.setup()
 	-- Views and recovery exports can still use the last stable snapshot
 	-- during Run to Cursor or a load callback.
-	if not project.applying and not Debugger.temporary() then
+	if not project.applying and not Debugger.temporary() and owns_edits() then
 		capture()
 	end
 	return vim.deepcopy(project.data), project.store.path
@@ -362,7 +455,12 @@ local function register_events()
 	vim.api.nvim_create_autocmd("VimLeavePre", {
 		group = group,
 		callback = function()
-			save()
+			if project.blocked then
+				-- Retry only the source data captured before the failed switch.
+				flush()
+			else
+				save()
+			end
 		end,
 	})
 	Debugger.listen(M.refresh, function()
