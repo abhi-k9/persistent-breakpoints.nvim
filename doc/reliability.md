@@ -37,6 +37,35 @@ belong to the original project. After termination/disconnect, a scheduled refres
 or subsequent buffer/directory event reconciles cwd. Failed saves and unreadable
 destinations block edits, including clear, even if a debugger starts later.
 
+### Renames and copies
+
+A breakpoint belongs to a file path. Neovim keeps the buffer number and its
+live signs when you change the name. The plugin checks both file identities
+and saved records before it accepts that change.
+
+- When the original file disappears and its identity matches the destination,
+  the plugin moves the records. A new, unwritten buffer can also move between
+  two unused names.
+- `:saveas new.py` copies the live and unresolved breakpoints after the write
+  succeeds. The original file keeps its last saved list. A bare `:file new.py`
+  while the original still exists waits for a write to that new file.
+- An existing destination, a different file identity, or saved records at
+  the destination can make the transfer ambiguous. This includes unopened
+  files, missing files with saved records, and paths through symlinks.
+  Even `:saveas!` cannot replace another file's saved breakpoints.
+
+On a warning, check both paths in `:PBList`. The plugin keeps both lists and
+leaves live signs alone. Edits to that buffer, explicit project saves, reloads
+and project switches can fail until you resolve the name. Other files can
+still save. `:PBExport` includes the last accepted records for the conflicting
+files. Review any later live DAP edits separately before closing the buffer.
+
+Return to the original working directory if needed. Use `:file a.py` to put
+the original name back or `:saveas unused.py` to create a separate copy.
+To work on the destination itself, first preserve any unsaved text, then
+wipe the renamed buffer with `:bwipeout` and open the destination from disk.
+Reloading with `:edit!` or unloading with `:bunload` can retain the old signs.
+
 ### Recover a failed project switch
 
 Suppose you change from A to B and the warning names A as the owner. DAP still
