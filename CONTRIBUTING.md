@@ -86,7 +86,8 @@ nvim --headless --noplugin -u tests/minimal_init.lua \
 The [workflow](.github/workflows/ci.yml) runs all suites on Linux with Neovim
 0.12.7 and 0.13.0. Each version runs against the pinned nvim-dap commit
 `cfa2d58f4537aca6ca83e2de1a0d9f1491121264` and current `master`. Windows and
-macOS run the storage suite on 0.13.0. If an upstream change causes a failure,
+macOS run the storage suite on 0.13.0. The macOS job uses the standard Intel
+pool to avoid Arm64 runner capacity cancellations. If an upstream change causes a failure,
 compare the two DAP jobs and check structured enumeration and Run to Cursor.
 
 ## Pull requests
