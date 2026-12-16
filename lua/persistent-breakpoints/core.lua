@@ -4,14 +4,14 @@ assert(vim.fn.has("nvim-0.12") == 1, "persistent-breakpoints.nvim requires Neovi
 
 local Store = require("persistent-breakpoints.store")
 local Debugger = require("persistent-breakpoints.debugger")
+local Tracking = require("persistent-breakpoints.tracking")
 local Restore = require("persistent-breakpoints.restore")
 local M = {}
 
 ---@class PBProject
 ---@field store PBStore
 ---@field data PBSnapshot
----@field tracked table<integer,string> Last captured path for each participating buffer.
----@field pending table<integer,table<integer,PBBreakpoint>> Unplaced records by buffer and line.
+---@field tracked table<integer,PBTracked>
 ---@field dirty boolean A write is needed, including retries after a failed save.
 ---@field applying boolean
 ---@field blocked? string Destination of a failed switch. Freeze the source until recovery.
@@ -31,7 +31,6 @@ local function own(store, data, pinned)
 		store = store,
 		data = data,
 		tracked = {},
-		pending = {},
 		dirty = false,
 		applying = false,
 		notices = {},
@@ -77,18 +76,22 @@ end
 
 local function track(buf, name)
 	if not project.tracked[buf] then
-		project.tracked[buf] = name
-		project.pending[buf] = {}
+		Tracking.track(project, buf, name)
 	end
 end
 
 local function capture_buffer(buf, points)
-	local old = project.tracked[buf]
+	local entry = project.tracked[buf]
 	local name = Debugger.filename(buf)
-	if not old or not name or not vim.api.nvim_buf_is_loaded(buf) then
+	if not entry or not name or not vim.api.nvim_buf_is_loaded(buf) then
 		return true
 	end
-	local pending = project.pending[buf]
+	-- Reject an ambiguous name before capture can consume a pending line.
+	local action = Tracking.action(project, buf, name, warn)
+	if not action then
+		return false
+	end
+	local old, pending = entry.path, entry.pending
 	-- A retry may verify live signs but must not consume unresolved entries
 	-- or import edits made in another workspace into the retained snapshot.
 	local ok, normalized =
@@ -104,8 +107,11 @@ local function capture_buffer(buf, points)
 		end
 		return true
 	end
+	if action == "move" and project.data[old] then
+		project.data[old], project.dirty = nil, true
+	end
 	if name ~= old then
-		project.data[old], project.tracked[buf], project.dirty = nil, name, true
+		Tracking.track(project, buf, name, pending)
 	end
 	if not vim.deep_equal(normalized, project.data[name] or {}) then
 		-- Removing the last breakpoint also removes the file from the map.
@@ -302,6 +308,9 @@ local function target_buffer()
 		warn("breakpoints require a named file buffer")
 		return
 	end
+	if not Tracking.action(project, buf, name, warn) then
+		return
+	end
 	return buf, name
 end
 
@@ -388,8 +397,10 @@ function M.disk_snapshot()
 end
 
 function M.unresolved(buf, line)
-	local pending = project and project.pending[buf]
-	return pending and pending[line]
+	local entry = project and project.tracked[buf]
+	if entry and entry.path == Debugger.filename(buf) then
+		return entry.pending[line]
+	end
 end
 
 function M.remove_unresolved(line)
@@ -401,7 +412,7 @@ function M.remove_unresolved(line)
 		warn("no unresolved breakpoint at line " .. line)
 		return false
 	end
-	project.pending[buf][line] = nil
+	project.tracked[buf].pending[line] = nil
 	return save(buf)
 end
 
@@ -475,7 +486,7 @@ function M.set_breakpoint(fields, source_line)
 	track(buf, name)
 	if source_line then
 		-- Consume the old location only after placement at the cursor succeeds.
-		project.pending[buf][source_line] = nil
+		project.tracked[buf].pending[source_line] = nil
 	end
 	return save(buf)
 end
@@ -492,6 +503,43 @@ local function register_events()
 			end
 		end,
 	})
+	-- :saveas swaps two names. Only the loaded buffer carries live signs.
+	local previous = {}
+	vim.api.nvim_create_autocmd("BufFilePre", {
+		group = group,
+		callback = function(ev)
+			if vim.api.nvim_buf_is_loaded(ev.buf) and not project.tracked[ev.buf] then
+				previous[ev.buf] = Debugger.filename(ev.buf)
+			end
+		end,
+	})
+	vim.api.nvim_create_autocmd("BufFilePost", {
+		group = group,
+		callback = function(ev)
+			local old, name = previous[ev.buf], Debugger.filename(ev.buf)
+			previous[ev.buf] = nil
+			if old and name and old ~= name and project.data[name] then
+				-- Explicit adoption of raw DAP signs must honor the collision too.
+				track(ev.buf, old)
+			end
+			local entry = project.tracked[ev.buf]
+			if entry and name then
+				Tracking.renamed(entry, name)
+				if not entry.vacant or project.data[name] then
+					Tracking.action(project, ev.buf, name, warn)
+				end
+			end
+		end,
+	})
+	vim.api.nvim_create_autocmd("BufWritePre", {
+		group = group,
+		callback = function(ev)
+			local entry = project.tracked[ev.buf]
+			if entry then
+				Tracking.writing(entry, ev.match)
+			end
+		end,
+	})
 	vim.api.nvim_create_autocmd({ "BufWritePost", "BufUnload" }, {
 		group = group,
 		callback = function(ev)
@@ -500,9 +548,26 @@ local function register_events()
 			if vim.v.exiting ~= vim.NIL then
 				return
 			end
+			local entry = project.tracked[ev.buf]
+			if entry and ev.event == "BufWritePost" and ev.match == Debugger.filename(ev.buf) then
+				Tracking.written(entry, ev.match)
+			end
 			save(ev.buf)
 			if ev.event == "BufUnload" then
-				project.tracked[ev.buf], project.pending[ev.buf] = nil, nil
+				-- :edit! and :bunload can retain signs on the same buffer number.
+				-- A fresh restore must never adopt those signs for a rejected name.
+				local current = project.tracked[ev.buf]
+				if current and current.path == Debugger.filename(ev.buf) then
+					project.tracked[ev.buf] = nil
+				end
+			end
+		end,
+	})
+	vim.api.nvim_create_autocmd("BufWipeout", {
+		group = group,
+		callback = function(ev)
+			if not vim.api.nvim_buf_is_loaded(ev.buf) then
+				project.tracked[ev.buf] = nil
 			end
 		end,
 	})

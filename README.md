@@ -61,6 +61,11 @@ DAP restores the original signs. If you join two lines with different
 breakpoint fields, use `:PBEdit` on the joined line to choose the fields to
 keep. The previous snapshot for that file remains available via `:PBExport`.
 
+If a buffer changes names, the plugin checks the destination before transferring
+breakpoints. A collision keeps both saved lists. Restore the source name with
+`:file` or use `:saveas` with an unused path. See
+[renames and copies](doc/reliability.md#renames-and-copies) for recovery.
+
 The effective working directory selects one project for the whole editor.
 During debugging, edits still belong to the original project. If saving that
 project or loading the next one fails, **edits and clear are blocked**.
@@ -125,5 +130,6 @@ nvim --headless --noplugin -u NONE -l tests/run.lua
 
 - For persistence and file errors, start with [store_spec.lua](tests/store_spec.lua).
 - For commands, sign movement, and restore events, start with [lifecycle_spec.lua](tests/lifecycle_spec.lua).
+- For file identity, save-as and restart checks, see [rename_spec.lua](tests/rename_spec.lua).
 - For scheduled changes during keyboard input, see [prompts_spec.lua](tests/prompts_spec.lua).
 - For a conflict between two editors and recovery on restart, start with [recovery_spec.lua](tests/recovery_spec.lua).

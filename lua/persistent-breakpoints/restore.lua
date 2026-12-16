@@ -1,6 +1,7 @@
 -- Reconcile saved lines once per buffer. A later buffer event retries only
 -- entries that could not be placed, so removing a live sign stays effective.
 local Debugger = require("persistent-breakpoints.debugger")
+local Tracking = require("persistent-breakpoints.tracking")
 local M = {}
 
 local function place(buf, bp, hook, warn)
@@ -41,11 +42,12 @@ local function apply_buffer(project, buf, hook, warn)
 		if not saved or #saved == 0 then
 			return
 		end
-		project.tracked[buf] = name
-		project.pending[buf] = Debugger.by_line(saved)
+		Tracking.track(project, buf, name, Debugger.by_line(saved))
 	end
-	local remaining = project.pending[buf]
-	if not remaining or not next(remaining) then
+	-- Until capture confirms a rename, the queue belongs to the old path.
+	local entry = project.tracked[buf]
+	local remaining = entry.pending
+	if entry.path ~= name or not next(remaining) then
 		return
 	end
 

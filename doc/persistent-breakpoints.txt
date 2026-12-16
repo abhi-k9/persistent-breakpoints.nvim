@@ -40,6 +40,13 @@ buffers are skipped. During Run to Cursor, edits and automatic saves pause
 until nvim-dap restores its signs. Lists and exports use the last captured
 project snapshot during that interval.
 
+A confirmed file move transfers breakpoints to an unused path. |:saveas|
+to a new file copies them. If |:file| would claim another file's records,
+the plugin keeps both saved lists. Edits and saves for that buffer return
+false. Restore the original name with |:file| or save to a fresh path.
+Use |:PBList| to review the saved records. |:PBExport| includes the last
+accepted records for the conflicting paths. Live signs can survive |:edit!|.
+
 The load hook runs after placement. It may open another buffer. The plugin
 reselects the target for each placement and rejects nested breakpoint edits.
 
