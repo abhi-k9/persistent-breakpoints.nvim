@@ -251,6 +251,45 @@ describe("persistent breakpoint lifecycle", function()
 		assert.same(saved, disk.load()[root .. "/hook-switch.lua"])
 	end)
 
+	it("restores files opened by a load hook and respects new live fields on later lines", function()
+		local buf = buffer("outer.lua")
+		local outer, inner = root .. "/outer.lua", root .. "/inner.lua"
+		vim.fn.writefile({ "inner" }, inner)
+		local disk = seed({
+			[outer] = { { line = 1 }, { line = 3, condition = "disk" } },
+			[inner] = { { line = 1, hitCondition = "3" } },
+		})
+		reset()
+		local calls = 0
+		api.setup({
+			save_dir = root .. "/store",
+			on_load_breakpoint = function(_, target, line)
+				calls = calls + 1
+				if target == buf and line == 1 then
+					vim.api.nvim_win_set_cursor(0, { 3, 0 })
+					dap.set_breakpoint("live")
+					vim.cmd("hide edit inner.lua")
+					buffers[#buffers + 1] = vim.api.nvim_get_current_buf()
+				end
+			end,
+		})
+		assert.equals("live", points(buf)[2].condition)
+		assert.equals("3", points(vim.fn.bufnr(inner))[1].hitCondition)
+		assert.equals(2, calls)
+		assert.is_true(api.store_all())
+		assert.equals("live", disk.load()[outer][2].condition)
+	end)
+
+	it("keeps recovery exports out of the store and its lock", function()
+		local public = require("persistent-breakpoints.api")
+		local _, path = public.snapshot()
+		vim.fn.mkdir(root .. "/store")
+		for _, target in ipairs({ path, path .. ".lock", "store/../store/" .. vim.fs.basename(path) }) do
+			assert.is_false(pcall(public.export_snapshot, target))
+			assert.is_nil(vim.uv.fs_stat(target))
+		end
+	end)
+
 	it("keeps Run to Cursor signs out of saves, snapshots and shutdown", function()
 		seed({ [root .. "/late.lua"] = { { line = 3 } } })
 		restart()
@@ -351,7 +390,8 @@ describe("persistent breakpoint lifecycle", function()
 			api.toggle()
 			scoped = {}
 			vim.api.nvim_exec_autocmds("BufWritePost", { buffer = second })
-			vim.api.nvim_exec_autocmds("BufUnload", { buffer = second })
+			vim.api.nvim_set_current_buf(first)
+			vim.api.nvim_buf_delete(second, { unload = true, force = true })
 			assert.same({ second, second }, scoped)
 			assert.equals(0, global)
 			assert.is_true(api.store_all())
@@ -558,6 +598,29 @@ describe("persistent breakpoint lifecycle", function()
 		assert.equals("winner", disk.load()[path][1].condition)
 	end)
 
+	it("orders differences across closed files and skips matching lines", function()
+		local a, b, c = root .. "/a.lua", root .. "/b.lua", root .. "/c.lua"
+		local shared = { line = 2, condition = "same", hitCondition = "4" }
+		local disk = seed({
+			[b] = { shared, { line = 4, logMessage = "ours" } },
+			[c] = { { line = 7 } },
+		})
+		restart()
+		assert(disk.save({
+			[a] = { { line = 3 } },
+			[b] = { shared, { line = 4, logMessage = "theirs" }, { line = 9 } },
+		}))
+		vim.cmd.PBDiff()
+		local entries = {}
+		for _, item in ipairs(vim.fn.getqflist()) do
+			assert.is_false(vim.api.nvim_buf_is_loaded(item.bufnr))
+			entries[#entries + 1] = { vim.api.nvim_buf_get_name(item.bufnr), item.lnum }
+			buffers[#buffers + 1] = item.bufnr
+		end
+		vim.cmd.cclose()
+		assert.same({ { a, 3 }, { b, 4 }, { b, 9 }, { c, 7 } }, entries)
+	end)
+
 	it("switches project stores and restores the old project's breakpoints", function()
 		local buf = buffer("a.cpp")
 		api.toggle()
@@ -754,6 +817,22 @@ describe("persistent breakpoint lifecycle", function()
 		end)
 		bps.get, vim.uv.fs_read = get, read
 		assert(ok, err)
+	end)
+
+	it("switches after a real unload without dropping unresolved records or adopting stray signs", function()
+		local buf = buffer("unload.lua")
+		local path = vim.api.nvim_buf_get_name(buf)
+		local saved = { [path] = { { line = 2, condition = "live" }, { line = 8, hitCondition = "5" } } }
+		local disk = seed(saved)
+		restart()
+		buffer("stay.lua")
+		vim.api.nvim_buf_delete(buf, { unload = true, force = true })
+		assert.is_true(api.store_all())
+		vim.fn.mkdir(root .. "/other")
+		vim.cmd.cd(root .. "/other")
+		assert.is_true(api.refresh())
+		assert.same(saved, disk.load())
+		assert.same({}, api.snapshot())
 	end)
 
 	it("requires explicit adoption before replacing an untracked DAP sign", function()

@@ -97,8 +97,7 @@ end
 function M.export_snapshot(path)
 	-- Recovery files contain the snapshot's file map. The version and project
 	-- root belong to the shared store's envelope and are omitted from an export.
-	local data = core.snapshot()
-	require("persistent-breakpoints.store").export(path, data)
+	core.export(path)
 	vim.notify("Exported breakpoints to " .. path)
 end
 

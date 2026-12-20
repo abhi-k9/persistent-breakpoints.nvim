@@ -2,8 +2,7 @@
 
 For installation, a first breakpoint, and an example key mapping, see the
 [quick start](../README.md). For the command and Lua API reference inside
-Neovim, run `:help persistent-breakpoints`. The [upstream audit](upstream-audit.md)
-records the original findings and sources.
+Neovim, run `:help persistent-breakpoints`.
 
 ## Lifecycle and debugger contract
 
@@ -30,7 +29,7 @@ The effective working directory, including a window- or tab-local directory,
 owns the store. Realpath canonicalizes existing roots, without globally
 lowercasing case-sensitive volumes. Aliases realpath cannot unify may produce
 separate stores. Windows drive/UNC and unusual filenames never enter shell
-commands; relative persisted filenames and NUL are rejected.
+commands. The store rejects relative filenames and embedded NUL bytes.
 
 During any DAP session, cwd switching is deferred with a warning and edits still
 belong to the original project. After termination/disconnect, a scheduled refresh
@@ -94,17 +93,20 @@ For direct DAP calls in a new file, call
 `require("persistent-breakpoints.api").breakpoints_changed_in_current_buffer()`
 to start tracking and save immediately. In tracked buffers, writes, unloads,
 exit and project snapshots can capture direct DAP or DAP UI edits. Calling
-`store_breakpoints()` also adopts buffers with live file breakpoints.
+`store_breakpoints()` also adopts loaded buffers with live file breakpoints.
+If a file opened with `:noautocmd` has saved entries, first call
+`load_breakpoints()` to reconcile them. Inspect any live signs before doing
+so because a live sign wins a same-line conflict.
 
 Run to Cursor temporarily replaces signs across the project. Until DAP restores
 them on stop or termination, the plugin pauses edits, automatic saves and
 restoration. Lists, comparisons and exports use the last captured snapshot.
 Save pending edits before starting a run if you plan to quit mid-run.
 
-Restore matches live and saved breakpoints by line. A live breakpoint wins a
-field mismatch and the plugin warns. Each placement reselects the target
-buffer, even if a load hook opens another file. Hook errors produce a warning.
-The plugin rejects nested edits during restoration.
+Restore matches entries by line and warns about field mismatches. A load
+hook can open a second file. Restoration finishes the first file and checks
+newly loaded buffers. Hook errors produce a warning. Nested plugin edits
+are blocked until restoration finishes.
 
 ### Troubleshooting
 
@@ -119,7 +121,8 @@ The plugin rejects nested edits during restoration.
 
 ## Storage and migration
 
-Storage is `stdpath("data")/nvim_checkpoints/v1-<sha256-root>.json`:
+By default each project uses `stdpath("data")/nvim_checkpoints/v1-<sha256-root>.json`.
+The versioned document stores the project root and a map of source files.
 
 ```json
 {
@@ -133,107 +136,64 @@ Storage is `stdpath("data")/nvim_checkpoints/v1-<sha256-root>.json`:
 }
 ```
 
-Empty maps/lists may encode as `[]`; both empty representations are accepted.
-Absent, empty and explicit clear differ: absent state can import legacy data;
-an existing versioned empty store always takes precedence. Unknown schema,
-wrong root, malformed fields/lines, relative names, symlink/nonregular files
-and files over 4 MiB are rejected.
+Both `{}` and `[]` are accepted for empty collections. An empty versioned
+store takes precedence over legacy data. The plugin rejects unknown schemas,
+wrong roots, malformed entries, relative names, nonregular files and files
+over 4 MiB. Use a private directory. The store file and its immediate
+directory must both be free of symlinks. The plugin trusts parent directories.
+New directories use POSIX mode 0700 and files 0600. Existing permissions and
+Windows ACLs stay unchanged.
 
-When no versioned store exists, the cwd-derived legacy JSON is read/validated.
-The first successful mutation writes and verifies the new copy. **Legacy bytes
-are never rewritten or removed.** A changed legacy source during migration
-rejects saving. Old filename collisions cannot be disambiguated: inspect imported
-markers when projects had colliding names. Other cwd aliases and custom legacy
-`save_dir` overrides require manual review; no speculative scan imports other
-projects. The plugin retains `setup({save_dir = ...})` for custom storage. A relative directory is resolved against the effective cwd at setup. Update old
-Lazy overrides to the fork owner; do not install both repositories. Do not mix old/new editors during migration.
+With no versioned file, the plugin checks the legacy filename for the original
+working directory. A long directory name can exceed the filesystem limit when
+flattened. In that case the plugin can still create a hashed store. The first
+successful change writes the versioned copy and leaves the legacy bytes
+untouched. A changed legacy file blocks migration. Review old records if
+directory aliases or underscores in project names could have caused a collision.
 
-When updating an older configuration, remove `load_breakpoints_event` and
-`always_reload`. Setup registers the restore events automatically. The old
-`perf_record` and `print_perf_data` functions and the internal `utils`,
-`inmemory`, and `config` modules have been retired. Use
-`persistent-breakpoints.api` for integrations.
-
-The deprecated Ex commands `:PBLoad`, `:PBReload`, and `:PBStore` have been
-removed. Setup handles routine loading and saving. For mappings that need an
-explicit operation, call `load_breakpoints()`, `reload_breakpoints()`, or
-`store_breakpoints()`, respectively, from `require("persistent-breakpoints.api")`.
-
-For rollback, close editors, back up the checkpoint directory, restore the
-previous config/lockfile and run `:Lazy restore`. Legacy originals remain usable.
-New edits exist only in versioned files: review and copy the `breakpoints` map
-to the appropriate backed-up legacy JSON to retain them. Never blindly overwrite
-an ambiguous legacy filename; retain new files until rollback is verified.
+When upgrading, install one copy of the plugin and keep any custom `save_dir`.
+Relative paths resolve at setup. Avoid running old and new versions together.
+For rollback, close editors and back up the checkpoint directory before
+restoring the old plugin. Review the versioned `breakpoints` map for later
+edits missing from the legacy file. Keep both copies until you verify them.
 
 ## Failure recovery and multiple editors
 
-New directories use POSIX 0700 and files 0600. Existing permissions and Windows
-ACLs are not rewritten. Store-file symlinks are rejected; a symlink at the writable
-directory blocks saving. Parent directories are trusted user storage, not a
-sandbox against a process running as the same OS user.
-
-Saving exclusively creates `<store>.lock` and compares the current bytes with
-this editor's baseline. The writer flushes and closes a unique sibling file,
-reads it back and verifies its bytes. Only then does it rename that file over
-the destination and advance the baseline. A failed write or verification leaves
-the previous file in place. The lock covers the comparison through the rename.
-
-Conflicts, corruption and permission failures warn and retain unsaved memory.
-Later changes/writes/exit retry transient failures. Dirty state is never silently
-reloaded or blindly merged with another editor's clear. Manual retry:
+Keep the editor open if a save fails. Changes remain in memory. A failed
+clear leaves live signs intact. After fixing a transient error, repeat the
+clear or retry a pending save with
 `:lua require("persistent-breakpoints.api").store_breakpoints()`.
 
-If a clear fails, live breakpoints stay active. Retry the clear after resolving the
-storage error. Project names containing literal environment references such as
-`$PROJECT` now get their own store. If an older version expanded the name,
-inspect the old project's snapshot before moving any breakpoints. Its store may
-also contain breakpoints from the directory with the expanded name.
+### Another editor saved first
 
-After a conflict, use `:PBDiff` in the rejected editor to inspect additions,
-removals and field changes. It compares the pending snapshot with a fresh read of
-the owned store, including entries for unloaded files. The comparison leaves the
-save baseline intact, so a later save still detects the conflict.
+1. In the editor with the rejected save, run `:PBDiff`. Quickfix shows the
+   differences between disk and memory, including closed files. This preview
+   preserves conflict detection.
+2. Export the pending snapshot to a new file in an existing private backup
+   directory. Keep it outside version control. Absolute paths, conditions,
+   hit counts and log messages can contain sensitive details.
 
-In the editor whose save was rejected, run `:PBExport <file>` before quitting.
-Choose a new filename in an existing directory where you keep backups. File
-completion is available, including for paths with spaces.
+   ```vim
+   :PBExport /path/to/backups/second\ editor.json
+   ```
 
-```vim
-:PBExport /path/to/backups/second\ editor.json
-```
+3. Wait for confirmation before quitting. If the name exists or writing fails,
+   retry with a different path. Store and lock names are reserved. An export
+   leaves the shared store and pending changes intact.
+4. Close the editors and back up the winning store. Compare the export with
+   its `breakpoints` field and reconcile changes manually. The export contains
+   only the file map. The store also requires its version and project root.
 
-Wait for the export confirmation. If the name exists or writing fails, keep the
-editor open and retry with a writable, unused filename. Exporting leaves the
-shared store and the editor's pending changes intact.
+### Corruption or interrupted writes
 
-The JSON is the file-to-breakpoints map returned by `snapshot()`. It includes
-current sign positions in tracked buffers, their condition, hit count and log
-message fields, and retained entries for unloaded files. The second Lua return
-value is the owned store filename. After closing the relevant editors, compare
-the export with the winning store's `breakpoints` field and reconcile manually.
+Back up malformed stores before repairing the JSON or restoring a reviewed
+backup. Deleting a versioned file can expose old legacy state again. To clear
+the project use `:PBClearAllBreakpoints`.
 
-Corrupt files are not automatically deleted or replaced by empty maps: back up,
-repair JSON or restore a reviewed backup. Deleting versioned files can expose
-older legacy state again. Use `:PBClearAllBreakpoints` to clear the owned project's state.
-
-Interrupted writers may leave `.lock` / `.tmp-*` siblings. They are never stolen
-or imported automatically. Stop all relevant editors, back up and inspect the
-directory, then remove only stale lock/temp files. File fsync is performed, but
-parent-directory fsync is not: power-loss durability is not guaranteed.
-Network shares and Windows antivirus/rename interference require native testing.
-
-## Validation and limitations
-
-Tests use temporary directories, never real user stores. Storage coverage includes
-all fields, first run/clear, migration preservation, malformed/truncated JSON,
-schema/path validation, Unicode/drive/UNC paths, injected permissions and I/O
-failures, partial writes, symlinks, stale writers and stale locks. Lifecycle tests
-use real DAP signs/setters for breakpoint edits, restart-like reinitialization,
-late/session loads, multiple files, renames, switches, clear and adapter notification.
-
-The recovery suite tests two concurrent editors and checks the winning store
-from a third process. A separate quit test counts scans and checks moved signs.
-CI runs the full suite on Linux and storage tests on Windows and macOS. The
-Windows suite skips the symlink case when privileges may differ. The debugger
-tests use simulated sessions. Network shares, power loss and live debuggees
-require separate validation. See the [test matrix](../CONTRIBUTING.md#checks).
+A writer holds `<store>.lock` while checking the last known bytes, writing
+and flushing a temporary sibling, verifying it and renaming it over the
+destination. After an interruption, close all relevant editors, back up the
+directory and remove only confirmed stale `.lock` and `.tmp-*` files.
+The parent directory is not synced, so power loss can still lose a save.
+Network shares and antivirus interference need local validation. See the
+[test matrix](../CONTRIBUTING.md#checks) for automated coverage.

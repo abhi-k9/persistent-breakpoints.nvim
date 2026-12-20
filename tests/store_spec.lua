@@ -58,7 +58,7 @@ describe("breakpoint storage", function()
 		assert.is_not.equals(Store.new(dir, "/a_b/c").path, Store.new(dir, "/a/b_c").path)
 		assert.is_not.equals(Store.new(dir, "C:/a_b/c").path, Store.new(dir, "C:/a/b_c").path)
 		local input = { ["C:\\雪 space\\a.cpp"] = { { line = 1 } }, ["\\\\host\\share\\x.py"] = {} }
-		assert.same(input, Store.validate(input))
+		assert.same(input, require("persistent-breakpoints.records").validate(input))
 	end)
 	it("keeps literal environment references in project directory names distinct", function()
 		local previous = vim.env.PERSIST_BP_PROJECT
@@ -218,16 +218,57 @@ describe("breakpoint storage", function()
 		assert.is_truthy(vim.uv.fs_stat(store.path .. ".lock"))
 		assert.same(points, Store.new(dir, root).load())
 	end)
+	it("can initialize a hashed store when the legacy filename exceeds the filesystem limit", function()
+		local deep = root .. ("/component"):rep(30)
+		local nested = Store.new(dir, deep)
+		assert.same({}, nested.load())
+		assert.is_true(nested.save(points))
+		assert.same(points, Store.new(dir, deep).load())
+	end)
+
+	local function symlink(target, path, flags)
+		local linked, err, code = vim.uv.fs_symlink(target, path, flags)
+		if not linked and vim.fn.has("win32") == 1 and (code == "EPERM" or code == "EACCES") then
+			pending("Windows account lacks symlink privileges")
+			return false
+		end
+		assert(linked, err)
+		return true
+	end
+
+	it("rejects a redirected store directory on reads and writes", function()
+		seed()
+		local target = root .. "/moved"
+		assert(vim.uv.fs_rename(dir, target))
+		if not symlink(target, dir, { dir = true }) then
+			return
+		end
+		assert.is_nil(store.peek())
+		assert.is_nil(store.load())
+		assert.is_false(store.save({}))
+		assert.same(points, Store.new(target, root).load())
+	end)
+
+	it("rejects a file that changed size between inspection and open", function()
+		seed()
+		local fstat = vim.uv.fs_fstat
+		fault("fs_fstat", function(fd)
+			local stat = assert(fstat(fd))
+			stat.size = stat.size - 1
+			return stat
+		end)
+		local data, err = store.load()
+		assert.is_nil(data)
+		assert.matches("store changed during read", err)
+	end)
+
 	it("rejects store symlinks without touching their targets", function()
 		vim.fn.mkdir(dir, "p")
 		local target = root .. "/target"
 		vim.fn.writefile({ "keep" }, target)
-		local linked, err, code = vim.uv.fs_symlink(target, store.path)
-		if not linked and vim.fn.has("win32") == 1 and (code == "EPERM" or code == "EACCES") then
-			pending("Windows account lacks symlink privileges")
+		if not symlink(target, store.path) then
 			return
 		end
-		assert(linked, err)
 		assert.is_nil(store.load())
 		assert.is_false(store.save({}))
 		assert.same({ "keep" }, vim.fn.readfile(target))

@@ -2,6 +2,7 @@
 -- entries that could not be placed, so removing a live sign stays effective.
 local Debugger = require("persistent-breakpoints.debugger")
 local Tracking = require("persistent-breakpoints.tracking")
+local Records = require("persistent-breakpoints.records")
 local M = {}
 
 local function place(buf, bp, hook, warn)
@@ -34,7 +35,7 @@ end
 ---@param project PBProject
 local function apply_buffer(project, buf, hook, warn)
 	local name = Debugger.filename(buf)
-	if not name or not vim.api.nvim_buf_is_loaded(buf) then
+	if not name then
 		return
 	end
 	if not project.tracked[buf] then
@@ -42,7 +43,7 @@ local function apply_buffer(project, buf, hook, warn)
 		if not saved or #saved == 0 then
 			return
 		end
-		Tracking.track(project, buf, name, Debugger.by_line(saved))
+		Tracking.track(project, buf, name, Records.by_line(saved))
 	end
 	-- Until capture confirms a rename, the queue belongs to the old path.
 	local entry = project.tracked[buf]
@@ -51,10 +52,11 @@ local function apply_buffer(project, buf, hook, warn)
 		return
 	end
 
-	local live = Debugger.by_line(Debugger.get(buf)[buf] or {})
+	local live = Records.by_line(Debugger.get(buf)[buf] or {})
 	local lines = vim.tbl_keys(remaining)
 	table.sort(lines)
-	for _, line in ipairs(lines) do
+	local ran_hook = false
+	for index, line in ipairs(lines) do
 		-- A hook may also close or rename the target. Leave its remaining
 		-- records available for a later refresh.
 		if not vim.api.nvim_buf_is_loaded(buf) or Debugger.filename(buf) ~= name then
@@ -62,7 +64,7 @@ local function apply_buffer(project, buf, hook, warn)
 		end
 		local bp = remaining[line]
 		if live[line] then
-			if not Debugger.same_fields(live[line], bp) then
+			if not Records.same_fields(live[line], bp) then
 				warn(("keeping live breakpoint fields at %s:%d"):format(name, line))
 			end
 			remaining[line] = nil
@@ -72,11 +74,19 @@ local function apply_buffer(project, buf, hook, warn)
 			local ok, err = pcall(place, buf, bp, hook, warn)
 			if ok then
 				remaining[line] = nil
+				if hook then
+					ran_hook = true
+					-- A hook may have changed later lines through DAP itself.
+					if index < #lines and vim.api.nvim_buf_is_loaded(buf) then
+						live = Records.by_line(Debugger.get(buf)[buf] or {})
+					end
+				end
 			else
 				warn(("restore failed at %s:%d: %s"):format(name, line, tostring(err)))
 			end
 		end
 	end
+	return ran_hook
 end
 
 ---@param project PBProject
@@ -85,11 +95,25 @@ function M.apply(project, buf, hook, warn)
 	-- Buffer events and callback code can call the plugin again. Avoid a save
 	-- or a second restore while the first one has only placed some signs.
 	project.applying = true
-	for _, target in ipairs(buf and { buf } or vim.api.nvim_list_bufs()) do
-		local ok, err = pcall(apply_buffer, project, target, hook, warn)
-		if not ok then
-			warn("restore failed: " .. tostring(err))
+	---@type integer[]?
+	local targets = buf and { buf } or vim.api.nvim_list_bufs()
+	local visited = {}
+	while targets do
+		local rescan = false
+		for _, target in ipairs(targets) do
+			if not visited[target] and vim.api.nvim_buf_is_loaded(target) then
+				visited[target] = true
+				local ok, ran_hook = pcall(apply_buffer, project, target, hook, warn)
+				if not ok then
+					warn("restore failed: " .. tostring(ran_hook))
+				elseif ran_hook then
+					rescan = true
+				end
+			end
 		end
+		-- Nested reads can miss BufReadPost. Visit newly loaded buffers once,
+		-- and only when a user callback actually ran.
+		targets = rescan and vim.api.nvim_list_bufs() or nil
 	end
 	project.applying = false
 end

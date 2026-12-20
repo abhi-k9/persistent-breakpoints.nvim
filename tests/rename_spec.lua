@@ -52,6 +52,36 @@ describe("breakpoint file identity", function()
 		vim.fn.delete(root, "rf")
 	end)
 
+	it("does not let an unnamed buffer claim a saved path with raw signs", function()
+		run([[
+			dap.set_breakpoint("scratch")
+			vim.cmd("file b.py")
+			api.load_breakpoints()
+			assert(not api.store_breakpoints())
+			assert(#points() == 1 and points()[1].condition == "scratch")
+		]])
+		assert.same(saved, disk())
+		run([[
+			vim.cmd.edit("b.py")
+			assert(#points() == 1 and points()[1].condition == "B")
+		]])
+	end)
+
+	it("requires reconciliation before edits or adoption after a missed read event", function()
+		run([[
+			vim.cmd("noautocmd edit b.py")
+			assert(#points() == 0)
+			assert(not api.toggle_breakpoint())
+			assert(#points() == 0)
+			dap.set_breakpoint("new")
+			assert(not api.store_breakpoints())
+			assert(api.load_breakpoints())
+			assert(api.store_breakpoints())
+		]])
+		table.insert(saved[b], 1, { line = 1, condition = "new" })
+		assert.same(saved, disk())
+	end)
+
 	it("protects the unopened destination on quit and restores both files in a fresh editor", function()
 		local bytes = vim.fn.readblob(store.path)
 		local messages = run([[

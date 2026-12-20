@@ -1,12 +1,19 @@
 -- Build quickfix entries from project snapshots so closed files can appear
 -- alongside live breakpoints. Their filenames and line numbers are jump targets.
 local core = require("persistent-breakpoints.core")
+local Records = require("persistent-breakpoints.records")
 local M = {}
+
+local function sorted_paths(data)
+	local paths = vim.tbl_keys(data)
+	table.sort(paths)
+	return paths
+end
 
 local function describe(bp)
 	-- JSON quoting keeps a condition or log message with newlines on one row.
 	local parts = {}
-	for _, key in ipairs({ "condition", "hitCondition", "logMessage" }) do
+	for _, key in ipairs(Records.fields) do
 		if bp[key] ~= nil then
 			parts[#parts + 1] = key .. "=" .. vim.json.encode(bp[key])
 		end
@@ -34,7 +41,7 @@ function M.list()
 		end
 	end
 	local items = {}
-	for _, path in ipairs(vim.fn.sort(vim.tbl_keys(data))) do
+	for _, path in ipairs(sorted_paths(data)) do
 		local buf = loaded[path]
 		for _, bp in ipairs(data[path]) do
 			local status = ""
@@ -49,6 +56,16 @@ function M.list()
 	show("Project breakpoints", items, "No project breakpoints")
 end
 
+local function difference(items, path, before, after)
+	local left = before and describe(before) or "(absent)"
+	local right = after and describe(after) or "(absent)"
+	items[#items + 1] = {
+		filename = path,
+		lnum = (before or after).line,
+		text = "disk: " .. left .. " | memory: " .. right,
+	}
+end
+
 function M.diff()
 	local disk, err = core.disk_snapshot()
 	if not disk then
@@ -56,31 +73,25 @@ function M.diff()
 		return false
 	end
 	local memory = core.snapshot()
-	local files = {}
-	-- Pair records by (path, line). Inserting from both snapshots preserves a
-	-- line that was added on one side or removed from the other.
-	for side, map in pairs({ disk = disk, memory = memory }) do
-		for path, points in pairs(map) do
-			local rows = files[path] or {}
-			files[path] = rows
-			for _, bp in ipairs(points) do
-				local row = rows[bp.line] or {}
-				row[side] = bp
-				rows[bp.line] = row
-			end
-		end
-	end
+	-- Both snapshots have one sorted list per file. Walk them in parallel
+	-- without allocating a second index or sorting all the lines again.
 	local items = {}
-	for _, path in ipairs(vim.fn.sort(vim.tbl_keys(files))) do
-		local lines = vim.tbl_keys(files[path])
-		table.sort(lines)
-		for _, line in ipairs(lines) do
-			local row = files[path][line]
-			if not vim.deep_equal(row.disk, row.memory) then
-				local before = row.disk and describe(row.disk) or "(absent)"
-				local after = row.memory and describe(row.memory) or "(absent)"
-				items[#items + 1] =
-					{ filename = path, lnum = line, text = "disk: " .. before .. " | memory: " .. after }
+	for _, path in ipairs(sorted_paths(vim.tbl_extend("force", disk, memory))) do
+		local saved, current = disk[path] or {}, memory[path] or {}
+		local i, j = 1, 1
+		while saved[i] or current[j] do
+			local before, after = saved[i], current[j]
+			if not after or (before and before.line < after.line) then
+				difference(items, path, before, nil)
+				i = i + 1
+			elseif not before or after.line < before.line then
+				difference(items, path, nil, after)
+				j = j + 1
+			else
+				if not Records.same_fields(before, after) then
+					difference(items, path, before, after)
+				end
+				i, j = i + 1, j + 1
 			end
 		end
 	end
