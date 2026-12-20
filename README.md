@@ -9,8 +9,7 @@ breakpoints. You can list the whole project's breakpoints before opening a file.
 
 Use Neovim 0.12.7 or 0.13.x with
 [nvim-dap](https://github.com/mfussenegger/nvim-dap#installation).
-The plugin loads on Neovim 0.12.x. Current nvim-dap supports 0.12.7 on that
-release line. With lazy.nvim, add this plugin spec.
+With lazy.nvim, add this plugin spec.
 
 ```lua
 {
@@ -56,8 +55,8 @@ changes while you type, the plugin cancels the edit. Review the location and
 start the command again.
 
 During nvim-dap's **Run to Cursor**, the plugin keeps the last project
-snapshot and pauses edits until
-DAP restores the original signs. If you join two lines with different
+snapshot and pauses edits until DAP restores the original signs. If you join
+two lines with different
 breakpoint fields, use `:PBEdit` on the joined line to choose the fields to
 keep. The previous snapshot for that file remains available via `:PBExport`.
 
@@ -74,11 +73,11 @@ to its directory, or repair the problem and retry the switch with
 `:lua require("persistent-breakpoints.api").load_breakpoints()`.
 
 If a save reports that another editor changed the store, keep the editor with
-the rejected save open. Run `:PBDiff` to inspect the differences, then
-`:PBExport {new-file}` to save its pending breakpoints before quitting. For
-example, `:PBExport second-editor.json` creates a recovery file in the working
-directory. Compare it with the winning store's `breakpoints` map to reconcile
-the changes.
+the rejected save open. Use `:PBDiff` to inspect changes and
+`:PBExport {new-file}` to save a recovery copy before quitting. Choose a
+private backup directory outside the repository. Exports include absolute
+paths, conditions and log messages. Compare the export with the winning
+store's `breakpoints` map to reconcile the changes.
 
 See `:help persistent-breakpoints` for commands, setup options, and Lua API
 examples. For storage details and upgrades, see the
@@ -95,6 +94,9 @@ Follow one `:PBToggleBreakpoint` from the cursor to disk and back.
    target and asks [debugger.lua](lua/persistent-breakpoints/debugger.lua)
    to toggle the sign. The plugin tracks that buffer and captures its new sign
    positions while retaining the rest of the project.
+   [tracking.lua](lua/persistent-breakpoints/tracking.lua) checks renames
+   before [records.lua](lua/persistent-breakpoints/records.lua) combines
+   live and unresolved lines.
 3. In [store.lua](lua/persistent-breakpoints/store.lua), `save()` checks that
    the breakpoint store still matches the bytes this editor last loaded or saved.
    It holds a lock through that check and the replacement, so a second editor

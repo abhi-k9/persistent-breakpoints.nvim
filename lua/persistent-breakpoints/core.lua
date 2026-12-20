@@ -6,6 +6,7 @@ local Store = require("persistent-breakpoints.store")
 local Debugger = require("persistent-breakpoints.debugger")
 local Tracking = require("persistent-breakpoints.tracking")
 local Restore = require("persistent-breakpoints.restore")
+local Records = require("persistent-breakpoints.records")
 local M = {}
 
 ---@class PBProject
@@ -95,7 +96,7 @@ local function capture_buffer(buf, points)
 	-- A retry may verify live signs but must not consume unresolved entries
 	-- or import edits made in another workspace into the retained snapshot.
 	local ok, normalized =
-		pcall(Debugger.capture, name, points or {}, project.blocked and vim.deepcopy(pending) or pending)
+		pcall(Records.capture, name, points or {}, project.blocked and vim.deepcopy(pending) or pending)
 	if not ok then
 		warn(tostring(normalized) .. ". Keeping the previous snapshot for " .. name)
 		return false
@@ -122,6 +123,39 @@ local function capture_buffer(buf, points)
 	return true
 end
 
+local function check_untracked(buf, points, adopt)
+	local name = Debugger.filename(buf)
+	if not name then
+		return true
+	end
+	-- :bunload can leave signs behind. They are safe to clear on a switch
+	-- only when the previous capture already accounts for every live sign.
+	if not vim.api.nvim_buf_is_loaded(buf) then
+		local saved = Records.by_line(project.data[name] or {})
+		for _, bp in ipairs(points) do
+			if not saved[bp.line] or not Records.same_fields(bp, saved[bp.line]) then
+				warn("Open " .. name .. " and review its DAP breakpoints before saving")
+				return false
+			end
+		end
+		return true
+	end
+	if not adopt then
+		warn(
+			("Review untracked DAP breakpoints in %s. Call store_breakpoints() in %s to include them"):format(
+				name,
+				project.store.root
+			)
+		)
+		return false
+	end
+	if not Tracking.action(project, buf, name, warn) then
+		return false
+	end
+	track(buf, name)
+	return true
+end
+
 -- Local events read one buffer. Snapshot, reload, project switch and shutdown
 -- collect all tracked buffers once, including edits made directly through DAP.
 local function capture(buf, adopt, leaving)
@@ -137,20 +171,9 @@ local function capture(buf, adopt, leaving)
 	local all = Debugger.get()
 	local complete = true
 	if adopt or leaving then
-		for target in pairs(all) do
-			local name = Debugger.filename(target)
-			if name and not project.tracked[target] then
-				if adopt then
-					track(target, name)
-				else
-					warn(
-						("Review untracked DAP breakpoints in %s. Call store_breakpoints() in %s to include them"):format(
-							name,
-							project.store.root
-						)
-					)
-					complete = false
-				end
+		for target, points in pairs(all) do
+			if not project.tracked[target] and not check_untracked(target, points, adopt) then
+				complete = false
 			end
 		end
 	end
@@ -396,9 +419,14 @@ function M.disk_snapshot()
 	return disk, err
 end
 
+function M.export(path)
+	local data = M.snapshot()
+	project.store.export(path, data)
+end
+
 function M.unresolved(buf, line)
 	local entry = project and project.tracked[buf]
-	if entry and entry.path == Debugger.filename(buf) then
+	if entry and entry.pending[line] and entry.path == Debugger.filename(buf) then
 		return entry.pending[line]
 	end
 end
@@ -475,7 +503,7 @@ end
 ---@param source_line? integer
 function M.set_breakpoint(fields, source_line)
 	vim.validate("fields", fields, "table")
-	for _, key in ipairs({ "condition", "hitCondition", "logMessage" }) do
+	for _, key in ipairs(Records.fields) do
 		vim.validate(key, fields[key], "string", true)
 	end
 	local buf, name = target_buffer()
@@ -509,7 +537,7 @@ local function register_events()
 		group = group,
 		callback = function(ev)
 			if vim.api.nvim_buf_is_loaded(ev.buf) and not project.tracked[ev.buf] then
-				previous[ev.buf] = Debugger.filename(ev.buf)
+				previous[ev.buf] = Debugger.filename(ev.buf) or ""
 			end
 		end,
 	})
@@ -518,8 +546,15 @@ local function register_events()
 		callback = function(ev)
 			local old, name = previous[ev.buf], Debugger.filename(ev.buf)
 			previous[ev.buf] = nil
-			if old and name and old ~= name and project.data[name] then
-				-- Explicit adoption of raw DAP signs must honor the collision too.
+			if
+				old
+				and name
+				and old ~= name
+				and project.data[name]
+				and (old ~= "" or next(Debugger.get(ev.buf)[ev.buf] or {}))
+			then
+				-- An unnamed scratch buffer can already carry raw DAP signs.
+				-- Keep them isolated even if a later refresh retries restoration.
 				track(ev.buf, old)
 			end
 			local entry = project.tracked[ev.buf]
@@ -566,6 +601,7 @@ local function register_events()
 	vim.api.nvim_create_autocmd("BufWipeout", {
 		group = group,
 		callback = function(ev)
+			previous[ev.buf] = nil
 			if not vim.api.nvim_buf_is_loaded(ev.buf) then
 				project.tracked[ev.buf] = nil
 			end

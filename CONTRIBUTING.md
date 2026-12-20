@@ -12,6 +12,8 @@ flowchart LR
     events["Buffer, directory and session events"] --> core
     core -->|Set or toggle| debugger["debugger.lua<br/>nvim-dap signs"]
     debugger -->|Capture live fields| core
+    core -->|Check file identity| tracking["tracking.lua<br/>Moves and copies"]
+    core -->|Normalize live and pending lines| records["records.lua<br/>Breakpoint values"]
     core -->|Save snapshot| store["store.lua<br/>Validated project JSON"]
     store -->|Load files and lines| core
     core -->|Saved lines for a loaded buffer| restore["restore.lua<br/>Match by line and retry"]
@@ -36,7 +38,8 @@ flowchart LR
   reads all tracked buffers once.
 - **Restoration.** Reuse an existing live sign on the same line and retain
   unresolved lines for the next refresh. The public DAP setter uses the
-  current cursor, so reestablish the target buffer for each call.
+  current cursor, so reestablish the target buffer for each call. A load hook
+  can open files or change DAP signs before the next placement.
 - **Storage.** A successful load establishes the exact bytes used for conflict
   detection. A preview leaves those bytes alone. Hold the lock while checking
   them and replacing the verified temporary file. Keep malformed JSON and
@@ -65,8 +68,8 @@ To test restart behavior, run the recovery suite with its temporary projects.
 
 ## Checks
 
-CI uses StyLua 2.6.0 and Lua Language Server 3.19.2. With those tools on
-your path, format the Lua files and run the same local checks.
+Use the StyLua and Lua Language Server versions pinned in the
+[CI workflow](.github/workflows/ci.yml). Run these checks from the checkout.
 
 ```sh
 stylua lua tests
@@ -83,12 +86,10 @@ nvim --headless --noplugin -u tests/minimal_init.lua \
   -c "lua require('plenary.busted').run('tests/store_spec.lua')"
 ```
 
-The [workflow](.github/workflows/ci.yml) runs all suites on Linux with Neovim
-0.12.7 and 0.13.0. Each version runs against the pinned nvim-dap commit
-`cfa2d58f4537aca6ca83e2de1a0d9f1491121264` and current `master`. Windows and
-macOS run the storage suite on 0.13.0. The macOS job uses the standard Intel
-pool to avoid Arm64 runner capacity cancellations. If an upstream change causes a failure,
-compare the two DAP jobs and check structured enumeration and Run to Cursor.
+Linux runs all suites on Neovim 0.12 and 0.13 against an older pinned DAP
+revision and current upstream. Windows and macOS exercise storage on 0.13.
+When the DAP jobs disagree, check structured enumeration and Run to Cursor
+in [debugger.lua](lua/persistent-breakpoints/debugger.lua).
 
 ## Pull requests
 

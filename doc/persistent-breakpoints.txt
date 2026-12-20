@@ -97,7 +97,9 @@ input cancels the edit. Check the location before trying again.
 
 :PBExport {new-file}                                               *:PBExport*
         Write this editor's snapshot as a JSON file-to-breakpoints map. Choose
-        an unused name in an existing directory. Escape spaces with a backslash.
+        an unused name in a private backup directory outside version control.
+        Exports include absolute paths, conditions and log messages. Escape
+        spaces with a backslash. Store and lock names are reserved.
         After a rejected save, export before quitting. Compare the export with
         the winning store's breakpoints field to reconcile the changes.
 
@@ -129,7 +131,9 @@ quitting with unsaved edits. Invalid Lua argument types may raise errors.
 breakpoints_changed_in_current_buffer()
         Call after changing breakpoints directly through DAP to start tracking
         the current file and save its live breakpoints. Writes, unloads, and
-        editor exit capture subsequent changes in tracked files.
+        editor exit capture subsequent changes in tracked files. If file-read
+        events were skipped, call load_breakpoints() first to reconcile any
+        saved entries before editing or adopting live signs.
 
 store_breakpoints([clear])
         Include buffers with live DAP breakpoints and save the project. With

@@ -33,9 +33,6 @@ local function resolved(path)
 end
 
 local function claimed(project, buf, name)
-	if project.data[name] then
-		return true
-	end
 	local target = resolved(name)
 	for path in pairs(project.data) do
 		if resolved(path) == target then
@@ -43,39 +40,58 @@ local function claimed(project, buf, name)
 		end
 	end
 	for other, entry in pairs(project.tracked) do
-		if other ~= buf and (entry.path == name or resolved(entry.path) == target) then
+		if other ~= buf and entry.path ~= "" and (entry.path == name or resolved(entry.path) == target) then
 			return true
 		end
 	end
 	return false
 end
 
+local function transfer(entry, name)
+	local source, dest = identity(entry.path), identity(name)
+	if source == false then
+		if entry.file and vim.deep_equal(entry.file, dest) then
+			return "move"
+		end
+		if entry.file == false and (dest == false or entry.written == name) then
+			return "move"
+		end
+	end
+	if entry.written == name and dest then
+		return "copy"
+	end
+end
+
 -- Only a confirmed move may retire the old key. A new copy gets independent
 -- records. Never merge lines from unrelated files, even if they are disjoint.
 function M.action(project, buf, name, warn)
 	local entry = project.tracked[buf]
-	if not entry or entry.path == name then
+	if not entry then
+		-- A suppressed BufReadPost leaves no pending queue. Adopting the
+		-- live signs alone would discard every unplaced record in this file.
+		if project.data[name] and #project.data[name] > 0 then
+			warn(
+				"Saved breakpoints pending for "
+					.. name
+					.. ". Run :lua require('persistent-breakpoints.api').load_breakpoints() before editing or saving"
+			)
+			return nil
+		end
 		return "keep"
 	end
-	if not claimed(project, buf, name) then
-		local source, dest = identity(entry.path), identity(name)
-		if source == false then
-			if entry.file and vim.deep_equal(entry.file, dest) then
-				return "move"
-			end
-			if entry.file == false and (dest == false or entry.written == name) then
-				return "move"
-			end
-		end
-		if entry.written == name and dest then
-			return "copy"
-		end
+	if entry.path == name then
+		return "keep"
+	end
+	-- Only a plausible transfer needs a realpath check against every saved file.
+	local action = not project.data[name] and transfer(entry, name)
+	if action and not claimed(project, buf, name) then
+		return action
 	end
 	warn(
 		(
 			"Cannot transfer breakpoints from %s to %s. Saved records kept. "
 			.. "Restore the original name with :file or use :saveas with a new path, then review :PBList"
-		):format(entry.path, name)
+		):format(entry.path ~= "" and entry.path or "[unnamed]", name)
 	)
 	return nil
 end
