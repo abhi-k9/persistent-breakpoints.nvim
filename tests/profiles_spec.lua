@@ -599,6 +599,31 @@ describe("project profiles", function()
 		assert.same(saved, vim.json.decode(vim.fn.readfile("intact.json")[1]))
 	end)
 
+	it("skips DAP scans for metadata changes and checks raw signs before copying or switching", function()
+		assert(api.set_breakpoint(fields))
+		local other = root .. "/raw.lua"
+		vim.fn.writefile({ "raw" }, other)
+		vim.cmd.edit(other)
+		dap.set_breakpoint("external")
+		local bps = require("dap.breakpoints")
+		local get, reads = bps.get, 0
+		replace(bps, "get", function(...)
+			reads = reads + 1
+			return get(...)
+		end)
+		assert(api.create_profile("Temporary"))
+		assert(api.rename_profile("Temporary", "Renamed"))
+		assert(api.create_profile("Empty"))
+		assert(api.delete_profile("Renamed"))
+		assert.equals(0, reads)
+		assert.is_false(api.save_profile_as("Partial"))
+		assert.is_false(api.use_profile("Empty"))
+		assert.equals(2, reads)
+		assert(api.save_profile())
+		assert(api.save_profile_as("Complete"))
+		assert.equals("external", api.profile_snapshot("Complete")[other][1].condition)
+	end)
+
 	it("reads only the index and selected snapshot on startup and no files on a buffer refresh", function()
 		assert(api.toggle_breakpoint())
 		for i = 1, 8 do
