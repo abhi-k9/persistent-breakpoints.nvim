@@ -164,25 +164,13 @@ local function capture(buf, adopt, leaving)
 	return complete, all
 end
 
--- Keep raw I/O and JSON diagnostics out of automatic notifications. They
--- can contain full filenames and fragments of user-supplied expressions.
-local function write_problem(err)
-	if err:find("another editor", 1, true) then
-		return "Project changed in another editor"
-	end
-	if err:find("4 MiB", 1, true) then
-		return "Snapshot exceeds 4 MiB"
-	end
-	return "Cannot save breakpoints. Check the store, permissions and project lock"
-end
-
 local function flush()
 	if project.dirty then
 		-- A problem in one buffer must not block writes for other files.
 		-- An incomplete capture still prevents a destructive reload or switch.
 		local ok, err = project.store.save(project.data)
 		if not ok then
-			warn(write_problem(err) .. ". Changes remain in memory. Use :PBExport <file> before quitting")
+			warn(err .. ". Changes remain in memory. Use :PBExport <file> before quitting")
 			return false
 		end
 		project.dirty, project.notices = false, {}
@@ -376,13 +364,11 @@ function M.clear()
 	if not editable() then
 		return false
 	end
-	-- Commit the empty map first so a rejected clear leaves live signs intact.
-	local ok, err = project.store.save({})
+	local ok, err = Project.clear(project)
 	if not ok then
-		notify(write_problem(err) .. ". Clear cancelled")
+		notify(err)
 		return false
 	end
-	Debugger.clear()
 	project = Project.new(project.store, {}, project.pinned)
 	return true
 end

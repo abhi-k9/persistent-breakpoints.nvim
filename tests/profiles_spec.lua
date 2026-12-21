@@ -410,6 +410,42 @@ describe("project profiles", function()
 		assert.same(target, api.snapshot())
 	end)
 
+	it("publishes a clear only when DAP and storage both accept it", function()
+		assert(api.set_breakpoint(fields))
+		assert(api.save_profile_as("Clearable"))
+		assert(api.use_profile("Clearable"))
+		local saved, path = api.snapshot()
+		local bytes = vim.fn.readblob(path)
+		local function rejected()
+			assert.is_false(api.clear_all_breakpoints())
+			assert.same(bytes, vim.fn.readblob(path))
+			assert.same(saved, api.snapshot())
+			assert.equals(1, #points())
+			assert.equals("sample", points()[1].condition)
+		end
+		local clear = replace(dap, "clear_breakpoints", function() end)
+		rejected()
+		dap.clear_breakpoints = function()
+			clear()
+			error("clear interrupted")
+		end
+		rejected()
+		dap.clear_breakpoints = clear
+		local rename = vim.uv.fs_rename
+		replace(vim.uv, "fs_rename", function(from, to)
+			if to == path then
+				return nil, "publication failed"
+			end
+			return rename(from, to)
+		end)
+		rejected()
+		vim.uv.fs_rename = rename
+		assert(api.clear_all_breakpoints())
+		assert.same({}, Store.new(dir, root).load())
+		assert.equals(0, #points())
+		assert.same(saved, api.profile_snapshot("Default"))
+	end)
+
 	it("keeps the loaded owner when the index disappears on reload", function()
 		local _, path = api.snapshot()
 		assert(api.create_profile("Selected"))

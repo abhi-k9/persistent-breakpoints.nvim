@@ -46,6 +46,19 @@ local function place(buf, bp, hook, warn)
 	end)
 end
 
+-- Restoration by filename is inappropriate for rollback. A clear also
+-- covers raw signs in buffers outside the persistence model, and a rejected
+-- operation must not promote pending lines that happen to fit now.
+function M.replay(signs)
+	for buf, points in pairs(signs) do
+		if vim.api.nvim_buf_is_loaded(buf) then
+			for _, bp in ipairs(points) do
+				place(buf, bp)
+			end
+		end
+	end
+end
+
 ---@param project PBProject
 local function apply_buffer(project, buf, hook, warn, staged)
 	local name = Debugger.filename(buf)
@@ -97,8 +110,12 @@ local function apply_buffer(project, buf, hook, warn, staged)
 				rejected(line)
 			elseif staged or hook then
 				remaining[line] = nil
-				if staged and staged.callbacks then
-					table.insert(staged.callbacks, { buf = buf, bp = bp })
+				if staged then
+					staged.signs[buf] = staged.signs[buf] or {}
+					table.insert(staged.signs[buf], bp)
+					if staged.callbacks then
+						table.insert(staged.callbacks, { buf = buf, bp = bp })
+					end
 				end
 				if hook then
 					ran_hook = true

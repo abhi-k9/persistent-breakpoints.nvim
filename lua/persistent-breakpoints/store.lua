@@ -4,6 +4,18 @@ local Files = require("persistent-breakpoints.files")
 local Profiles = require("persistent-breakpoints.profiles")
 local M = { export = Files.export }
 
+-- Keep raw I/O and JSON diagnostics out of automatic notifications. They
+-- can contain full filenames and fragments of user-supplied expressions.
+local function write_problem(err)
+	if err:find("another editor", 1, true) then
+		return "Project changed in another editor"
+	end
+	if err:find("4 MiB", 1, true) then
+		return "Snapshot exceeds 4 MiB"
+	end
+	return "Cannot save breakpoints. Check the store, permissions and project lock"
+end
+
 ---@class PBStore
 ---@field root string
 ---@field cwd string Original spelling, also used for legacy lookup.
@@ -14,7 +26,7 @@ local M = { export = Files.export }
 ---@field change fun(plan:table,data:PBSnapshot,stage?:fun(data:PBSnapshot)): boolean, string?
 ---@field peek fun(): PBSnapshot?, string?
 ---@field load fun(stage?:fun(data:PBSnapshot)): PBSnapshot?, string?
----@field save fun(data: PBSnapshot): boolean, string?
+---@field save fun(data: PBSnapshot, before_publish?:fun()): boolean, string?
 ---@field export fun(path: string, data: PBSnapshot)
 
 function M.identity(cwd)
@@ -166,18 +178,22 @@ function M.new(directory, cwd)
 		return data
 	end
 
-	function self.save(data)
+	function self.save(data, before_publish)
 		if not self.index then
-			return false, "store could not be loaded; repair it before saving"
+			return false, "Repair the project store and reload before saving"
 		end
-		return pcall(function()
+		local ok, err = pcall(function()
 			local encoded = encode(self.index.active, data)
 			Files.with_lock(directory, lock, function()
 				check_baseline()
-				Files.replace(self.path, encoded)
+				Files.replace(self.path, encoded, before_publish)
 				baseline, legacy_baseline = encoded, nil
 			end)
 		end)
+		if not ok then
+			return false, write_problem(tostring(err))
+		end
+		return true
 	end
 
 	-- The index rename is the only publication point. New files are durable

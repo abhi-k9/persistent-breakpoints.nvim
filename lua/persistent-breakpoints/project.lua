@@ -32,30 +32,28 @@ end
 
 -- DAP setters can return normally even when sign_place() failed. Check the
 -- result once at the transaction boundary, including unexpected old signs.
-local function matches(candidate)
+local function matches(expected)
 	local all = Debugger.get()
-	for buf, entry in pairs(candidate.tracked) do
-		local live = Records.by_line(all[buf] or {})
-		for _, bp in ipairs(candidate.data[entry.path]) do
-			if not entry.pending[bp.line] then
+	for buf, points in pairs(expected) do
+		if vim.api.nvim_buf_is_loaded(buf) then
+			local actual = all[buf] or {}
+			if #actual ~= #points then
+				return false
+			end
+			local live = Records.by_line(actual)
+			for _, bp in ipairs(points) do
 				if not live[bp.line] or not Records.same_fields(live[bp.line], bp) then
 					return false
 				end
 				live[bp.line] = nil
 			end
+			all[buf] = nil
 		end
-		if next(live) then
-			return false
-		end
-		all[buf] = nil
 	end
 	return not next(all)
 end
 
--- A failed clear may have left everything intact. Otherwise rebuild the
--- exact live set. A pending line may now fit the file but a rejected switch
--- must not consume it. The owner's original tracking queues remain valid.
-local function rollback(owner, signs)
+local function rollback(signs)
 	local current = Debugger.get()
 	if vim.deep_equal(current, signs) then
 		return true
@@ -63,18 +61,37 @@ local function rollback(owner, signs)
 	if next(current) then
 		Debugger.clear()
 	end
-	local live = {}
-	for buf, points in pairs(signs) do
-		if vim.api.nvim_buf_is_loaded(buf) then
-			live[Debugger.filename(buf)] = points
-		end
+	Restore.replay(signs)
+	return matches(signs)
+end
+
+local function recover(owner, signs)
+	local ok, restored = pcall(rollback, signs)
+	owner.recovery = not (ok and restored)
+	if owner.recovery then
+		return "DAP rollback incomplete. Editing is blocked. Use :PBExport and restart to restore the saved profile"
 	end
-	local source = M.new(owner.store, live)
-	local failed = false
-	local complete = Restore.apply(source, nil, nil, function()
-		failed = true
-	end, {})
-	return complete and not failed and matches(source)
+end
+
+-- Let the store reject stale writers and failed temporary writes before
+-- touching DAP. Verify the clear before the empty file becomes visible.
+function M.clear(owner)
+	local signs
+	owner.applying = true
+	local ok, err = owner.store.save({}, function()
+		signs = Debugger.get()
+		if next(signs) then
+			Debugger.clear()
+			assert(matches({}), "DAP did not clear breakpoints")
+		end
+	end)
+	if not ok and signs then
+		err = recover(owner, signs) or "Clear cancelled. Original signs restored. Check DAP and storage"
+	elseif not ok then
+		err = err .. ". Clear cancelled"
+	end
+	owner.applying = false
+	return ok, err
 end
 
 -- A nil plan loads an existing selection, either in this workspace or a new
@@ -88,7 +105,7 @@ function M.change(owner, store, plan, signs, hook)
 		end
 	end
 	local candidate
-	local staged = { callbacks = hook and {} or nil }
+	local staged = { signs = {}, callbacks = hook and {} or nil }
 	local unresolved = false
 	local function stage(data)
 		candidate = M.new(store, data)
@@ -102,8 +119,8 @@ function M.change(owner, store, plan, signs, hook)
 			assert(ok, "cannot place destination breakpoints")
 		end
 		-- An empty-to-empty switch needs only the preflight enumeration.
-		if next(signs) or next(candidate.tracked) then
-			assert(matches(candidate), "unexpected destination breakpoints")
+		if next(signs) or next(staged.signs) then
+			assert(matches(staged.signs), "unexpected destination breakpoints")
 		end
 	end
 	owner.applying = true
@@ -114,17 +131,12 @@ function M.change(owner, store, plan, signs, hook)
 		ok, err = store.load(stage)
 	end
 	if not ok and candidate then
-		local restored, complete = pcall(rollback, owner, signs)
-		owner.recovery = not (restored and complete)
+		err = recover(owner, signs) or "Activation failed. Original profile restored. Check storage and DAP"
 	end
 	owner.applying = false
 	if not ok then
-		if owner.recovery then
-			return nil,
-				"DAP rollback incomplete. Editing is blocked. Use :PBExport and restart to restore the saved profile"
-		end
 		if candidate then
-			return nil, "Activation failed. Original profile restored. Check storage and DAP"
+			return nil, err
 		end
 		if not plan then
 			return nil, "Cannot load breakpoints. Store left untouched. Check the index, snapshot and permissions"
