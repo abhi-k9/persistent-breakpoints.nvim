@@ -90,7 +90,7 @@ end
 
 -- Verify the closed sibling before rename. A failed read can still cancel
 -- the operation here. Once rename succeeds the replacement is committed.
-function M.replace(path, encoded)
+function M.replace(path, encoded, before_publish)
 	assert(#encoded <= LIMIT, "breakpoint store exceeds 4 MiB")
 	local fd, temporary = uv.fs_mkstemp(path .. ".tmp-XXXXXX")
 	assert(fd, temporary)
@@ -100,6 +100,11 @@ function M.replace(path, encoded)
 		fd = nil
 		assert(closed, close_err)
 		assert(M.read(temporary) == encoded, "store verification failed")
+		-- A profile switch can still abort here if DAP cannot stage the
+		-- destination. No user hooks run inside this transaction.
+		if before_publish then
+			before_publish()
+		end
 		assert(uv.fs_rename(temporary, path))
 	end)
 	if not ok then

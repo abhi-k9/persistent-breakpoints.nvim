@@ -1,13 +1,18 @@
 -- Bounded JSON storage with validation, optimistic concurrency and atomic replace.
 local Records = require("persistent-breakpoints.records")
 local Files = require("persistent-breakpoints.files")
+local Profiles = require("persistent-breakpoints.profiles")
 local M = { export = Files.export }
 
 ---@class PBStore
 ---@field root string
 ---@field cwd string Original spelling, also used for legacy lookup.
----@field path string
----@field peek fun(): PBSnapshot?, string?, string?, string?
+---@field path string Selected snapshot path.
+---@field index? PBIndex Last successfully loaded or published metadata.
+---@field inspect fun(id:string): PBSnapshot?, string?
+---@field verify fun(): boolean, string?
+---@field change fun(plan:table,data:PBSnapshot,stage?:fun(data:PBSnapshot)): boolean, string?
+---@field peek fun(): PBSnapshot?, string?
 ---@field load fun(): PBSnapshot?, string?
 ---@field save fun(data: PBSnapshot): boolean, string?
 ---@field export fun(path: string, data: PBSnapshot)
@@ -26,10 +31,17 @@ function M.new(directory, cwd)
 	local legacy_path = directory .. "/" .. legacy .. ".json"
 	-- Hash the full root because replacing separators with underscores can
 	-- give distinct projects the same legacy filename.
-	local self = { root = root, cwd = cwd, path = directory .. "/v1-" .. vim.fn.sha256(root) .. ".json" }
-	-- Remember the exact bytes from load or the last verified save. A missing
-	-- versioned store also needs a legacy baseline until migration completes.
-	local baseline, legacy_baseline, loaded = nil, nil, false
+	local base = directory .. "/v1-" .. vim.fn.sha256(root) .. ".json"
+	local index_path = base .. ".profiles.json"
+	local lock = base .. ".lock"
+	local self = { root = root, cwd = cwd, path = base }
+	-- Compare the exact bytes. Clean editors must also detect a change to
+	-- the selection, including the very first opt-in from another editor.
+	local index_raw, baseline, legacy_baseline
+
+	local function path(id)
+		return id == "default" and base or base .. ".profile-" .. id .. ".json"
+	end
 
 	function self.export(path, data)
 		-- Exclusive creation alone cannot protect a missing store or lock.
@@ -44,44 +56,76 @@ function M.new(directory, cwd)
 		M.export(path, data)
 	end
 
-	local function read_current()
-		if not Files.check_directory(directory) then
-			return {}
-		end
-		local raw = Files.read(self.path)
+	local function encode(id, data)
+		return vim.json.encode({
+			version = 1,
+			root = root,
+			profile = id ~= "default" and id or nil,
+			breakpoints = Records.validate(data),
+		})
+	end
+
+	local function read_member(id, required)
+		local raw = Files.read(path(id))
 		if raw then
 			local envelope = vim.json.decode(raw)
+			local expected = id ~= "default" and id or nil
 			assert(
-				type(envelope) == "table" and envelope.version == 1 and envelope.root == root,
-				"unknown schema or project identity"
+				type(envelope) == "table"
+					and envelope.version == 1
+					and envelope.root == root
+					and envelope.profile == expected,
+				"unknown schema or project/profile identity"
 			)
 			return Records.validate(envelope.breakpoints), raw
 		end
-		-- Legacy names are inherently ambiguous. Never modify/delete that source.
+		assert(not required and id == "default", "missing profile snapshot")
+		-- Only installations without an index can import legacy data.
 		local old = Files.read(legacy_path, true)
 		return old and Records.validate(vim.json.decode(old)) or {}, nil, old
 	end
 
-	-- Conflict previews need fresh disk data without accepting it as our baseline.
+	-- Peek always compares the editor's own collection, even if another
+	-- editor has selected a different profile since the last load.
 	function self.peek()
-		local ok, data, raw, old = pcall(read_current)
+		local ok, data = pcall(function()
+			assert(self.index, "repair the store and reload before comparing")
+			Files.check_directory(directory)
+			return read_member(self.index.active, index_raw ~= nil)
+		end)
 		if not ok then
 			return nil, tostring(data)
 		end
-		return data, nil, raw, old
+		return data
 	end
 
-	-- A failed first load blocks writes. A failed reload keeps the previous
-	-- baseline so an unchanged file can be saved after a transient read error.
 	function self.load()
-		local data, err, raw, old = self.peek()
-		if data then
-			baseline, legacy_baseline, loaded = raw, old, true
+		local ok, data = pcall(function()
+			local exists = Files.check_directory(directory)
+			local raw = exists and Files.read(index_path) or nil
+			local index = Profiles.decode(raw, root)
+			local map, bytes, old = read_member(index.active, raw ~= nil)
+			-- Change the baseline only after both documents validate.
+			self.index, index_raw, self.path = index, raw, path(index.active)
+			baseline, legacy_baseline = bytes, old
+			return map
+		end)
+		if not ok then
+			return nil, tostring(data)
 		end
-		return data, err
+		return data
+	end
+
+	local function check_index()
+		assert(self.index, "store could not be loaded; repair it before saving")
+		assert(
+			Files.read(index_path) == index_raw,
+			"profiles changed in another editor. Export with :PBExport <file> before reloading"
+		)
 	end
 
 	local function check_baseline()
+		check_index()
 		assert(
 			Files.read(self.path) == baseline,
 			"store changed in another editor. Export with :PBExport <file> before quitting"
@@ -94,19 +138,86 @@ function M.new(directory, cwd)
 		end
 	end
 
+	function self.verify()
+		return pcall(function()
+			Files.check_directory(directory)
+			check_baseline()
+		end)
+	end
+
+	function self.inspect(id)
+		local ok, data = pcall(function()
+			Files.check_directory(directory)
+			check_index()
+			assert(self.index.names[id], "unknown profile")
+			return read_member(id, index_raw ~= nil)
+		end)
+		if not ok then
+			return nil, tostring(data)
+		end
+		return data
+	end
+
 	function self.save(data)
-		if not loaded then
+		if not self.index then
 			return false, "store could not be loaded; repair it before saving"
 		end
-		local ok, err = pcall(function()
-			local encoded = vim.json.encode({ version = 1, root = root, breakpoints = Records.validate(data) })
-			Files.with_lock(directory, self.path .. ".lock", function()
+		return pcall(function()
+			local encoded = encode(self.index.active, data)
+			Files.with_lock(directory, lock, function()
 				check_baseline()
 				Files.replace(self.path, encoded)
 				baseline, legacy_baseline = encoded, nil
 			end)
 		end)
-		return ok, not ok and tostring(err) or nil
+	end
+
+	-- The index rename is the only publication point. New files are durable
+	-- before they become reachable. Deletion retires the reference first.
+	function self.change(plan, data, stage)
+		local index = plan.index
+		local warning
+		local ok, err = pcall(Files.with_lock, directory, lock, function()
+			check_baseline()
+			local encoded = vim.json.encode(index)
+			local target, bytes
+			if index.active ~= self.index.active then
+				target, bytes = read_member(index.active, true)
+			elseif plan.created then
+				-- Materialize even an empty Default on first opt-in. A missing
+				-- file in a published collection must never mean "start empty".
+				if not baseline then
+					local original = encode("default", data)
+					Files.replace(base, original)
+					baseline, legacy_baseline = original, nil
+				end
+				local new_path = path(plan.created)
+				assert(not Files.read(new_path), "profile ID already exists")
+				Files.replace(new_path, encode(plan.created, plan.copy and data or {}))
+			elseif plan.deleted then
+				read_member(plan.deleted, true)
+			end
+			local published, reason = pcall(Files.replace, index_path, encoded, target and function()
+				stage(target)
+			end or nil)
+			if not published then
+				if plan.created then
+					vim.uv.fs_unlink(path(plan.created))
+				end
+				error(reason, 0)
+			end
+
+			self.index, index_raw = index, encoded
+			if target then
+				self.path, baseline, legacy_baseline = path(index.active), bytes, nil
+			elseif plan.deleted and not vim.uv.fs_unlink(path(plan.deleted)) then
+				warning = "Profile removed from index. Unreferenced snapshot remains in private storage"
+			end
+		end)
+		if not ok then
+			return false, tostring(err)
+		end
+		return true, warning
 	end
 	return self
 end
