@@ -11,9 +11,10 @@ flowchart LR
     commands["Commands and Lua API"] --> core["core.lua<br/>Project for the effective cwd"]
     events["Buffer, directory and session events"] --> core
     core -->|Set or toggle| debugger["debugger.lua<br/>nvim-dap signs"]
-    debugger -->|Capture live fields| core
-    core -->|Check file identity| tracking["tracking.lua<br/>Moves and copies"]
-    core -->|Normalize live and pending lines| records["records.lua<br/>Breakpoint values"]
+    core --> capture["capture.lua<br/>Update the owned snapshot"]
+    debugger -->|Verified live signs| capture
+    capture -->|Check file identity| tracking["tracking.lua<br/>Moves and copies"]
+    capture -->|Normalize live and pending lines| records["records.lua<br/>Breakpoint values"]
     core -->|Save snapshot| store["store.lua<br/>Validated project JSON"]
     store --> files["files.lua<br/>Bounded I/O, lock and replacement"]
     picker["profile_ui.lua<br/>Commands and picker"] --> commands
@@ -31,21 +32,23 @@ flowchart LR
   save the current project and read the destination. Active sessions defer
   the switch and pin edits to the original owner. A rejected save or unreadable
   destination freezes the old snapshot. Check `owns_edits()` before mutations,
-  including automatic captures. Only `prepare_replacement()` can finish the
+  including automatic captures. Only `change_collection()` can finish the
   source save while switching. A retry compares live signs with the frozen
   snapshot before clearing DAP. Exercise both the retained and repaired states.
 - **Interactive edits.** `input()` processes scheduled callbacks. Capture the
   target once in `core.edit_target()` and validate each answer in `api.lua`
   before asking another question or calling the setter. Keep partial answers
   out of DAP. The prompt tests use `CmdlineEnter` and scheduled keystrokes.
-- **Capture.** The project maps absolute paths to lists of one-based positions.
-  A tracked buffer remembers its previous path for renames. Preserve unloaded
-  files and unresolved entries. A write or unload reads one buffer. Exit
-  reads all tracked buffers once.
+- **Capture.** `Capture.buffer()` reconciles one tracked file, retaining
+  unplaced lines and checking renames. A direct edit reuses the verified
+  buffer-local sign list. `Capture.all()` enumerates signs once for shutdown
+  or a collection change. Its `replace` mode checks for unowned signs and
+  `adopt` explicitly imports them. Capture never writes to disk.
 - **Restoration.** Reuse an existing live sign on the same line and retain
   unresolved lines for the next refresh. The public DAP setter uses the
-  current cursor, so reestablish the target buffer for each call. A load hook
-  can open files or change DAP signs before the next placement.
+  current cursor and can fail silently. Check placements once per buffer
+  on normal file loads. If a hook is configured, verify each sign before
+  calling it because the hook can change subsequent placements.
 - **Storage.** A successful load establishes the exact bytes used for conflict
   detection. A preview leaves those bytes alone. Hold the lock while checking
   them and replacing the verified temporary file. Keep malformed JSON and
@@ -62,12 +65,15 @@ and the two nvim-dap internals that need compatibility tests.
    changing live state.
 2. `core.change_profile()` checks debugger ownership and uses the same
    capture and save path as a workspace switch. Only the active collection
-   owns tracking queues. Inactive snapshots stay on disk.
+   owns tracking queues. Empty creation, rename and deletion skip DAP
+   enumeration. Save As captures the source before copying.
 3. `store.change()` rechecks the index and active bytes under the project
    lock. For activation, it validates the destination and prepares the new
    index file. Before publishing, it calls back into `project.lua` to stage
    and verify DAP signs through `restore.lua`. A failed stage or rename
-   restores the original signs. Reload uses the same staging code.
+   triggers rollback by buffer number. Reload and workspace changes use
+   the same staging code. Clear uses the same pre-publication check and
+   rollback around an empty snapshot.
 4. After publication and lock release, core installs the owner, runs deferred
    load hooks and announces `User PBProfileChanged`. Keep user callbacks
    outside the lock. A listener may itself change the workspace.
