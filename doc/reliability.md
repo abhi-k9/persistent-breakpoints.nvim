@@ -50,18 +50,22 @@ the plugin loads that project's latest persisted selection. Restoring a
 session in the same workspace keeps the current in-memory collection.
 
 Create makes an empty collection. Save As copies the active collection,
-including unloaded files. Both leave the current selection in place. To adopt
-untracked DAP breakpoints first review them, then run `:PBProfileSave`.
+including unloaded files. Both leave the current selection in place. Create,
+rename and delete skip live sign enumeration. Copying and switching check for
+untracked file breakpoints. Review them, then run `:PBProfileSave` to adopt
+them if appropriate.
 Profile changes pause during debugging. Ordinary edits and explicit saves
 continue in the pinned project except during Run to Cursor.
 
-On activation the plugin saves pending source edits and checks both the
-snapshot and index against disk under one project lock. It validates the
+On activation the plugin saves pending source edits, then rechecks both the
+snapshot and index against disk under the project lock. It validates the
 destination, stages the selection file and verifies the new DAP signs.
 Lines beyond the file end stay unresolved. Only then does the plugin replace
-the index and run load hooks. Failure during placement or replacement restores
-the original signs. If DAP also fails during rollback, edits freeze to protect
-the saved source. Export, close and restart before making more changes.
+the index and run load hooks. Workspace changes and explicit reloads also
+verify signs before transferring ownership. If placement or publication
+fails, the plugin tries to restore the original signs by buffer. If DAP also
+fails during rollback, edits freeze to protect the saved source. Export,
+close and restart before making more changes.
 
 ### Renames and copies
 
@@ -130,8 +134,14 @@ them on stop or termination, the plugin pauses edits, automatic saves and
 restoration. Lists, comparisons and exports use the last captured snapshot.
 Save pending edits before starting a run if you plan to quit mid-run.
 
-Restore matches entries by line and warns about field mismatches. A load
-hook can open a second file. Restoration finishes the first file and checks
+Restore matches entries by line and warns about field mismatches. A setter
+can return normally even when no sign was placed. On startup or file open,
+unplaced lines remain pending so a later save cannot erase them. If DAP
+removes a sign and fails to place its replacement, the old fields remain
+available for retry. Open `:PBList` and call `load_breakpoints()` after
+correcting the problem. Retry the intended edit once the sign is back.
+
+A load hook can open a second file. Restoration finishes the first file and checks
 newly loaded buffers. Hook errors produce a warning. Nested plugin edits
 are blocked until restoration finishes.
 
@@ -199,6 +209,9 @@ older editor. Startup reads only the index and selected file. Each document
 has its own 4 MiB bound. A new snapshot is written before its index entry,
 and a deleted entry is retired before unlinking the file. An interruption
 can therefore leave an unreferenced snapshot. Preserve it for review.
+If the first Create or Save As fails, the plugin removes newly written
+snapshots whose bytes still match its own writes, including a newly
+materialized Default. Existing stores and legacy data stay intact.
 
 ### Profile recovery and downgrade
 
@@ -227,9 +240,11 @@ edits missing from the legacy file. Keep both copies until you verify them.
 
 ## Failure recovery and multiple editors
 
-Keep the editor open if a save fails. Changes remain in memory. A failed
-clear leaves live signs intact. After fixing a transient error, repeat the
-clear or retry a pending save with
+Keep the editor open if a save fails. Changes remain in memory. Clear checks
+for conflicts and verifies the temporary file before touching DAP. It then
+verifies the signs are gone before publishing the empty snapshot. Failure
+during either final step triggers the same rollback as a profile change.
+After fixing a transient error, repeat the clear or retry a pending save with
 `:lua require("persistent-breakpoints.api").store_breakpoints()`.
 
 ### Another editor saved first

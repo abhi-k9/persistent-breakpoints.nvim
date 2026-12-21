@@ -4,6 +4,18 @@ local Files = require("persistent-breakpoints.files")
 local Profiles = require("persistent-breakpoints.profiles")
 local M = { export = Files.export }
 
+-- Keep raw I/O and JSON diagnostics out of automatic notifications. They
+-- can contain full filenames and fragments of user-supplied expressions.
+local function write_problem(err)
+	if err:find("another editor", 1, true) then
+		return "Project changed in another editor"
+	end
+	if err:find("4 MiB", 1, true) then
+		return "Snapshot exceeds 4 MiB"
+	end
+	return "Cannot save breakpoints. Check the store, permissions and project lock"
+end
+
 ---@class PBStore
 ---@field root string
 ---@field cwd string Original spelling, also used for legacy lookup.
@@ -14,7 +26,7 @@ local M = { export = Files.export }
 ---@field change fun(plan:table,data:PBSnapshot,stage?:fun(data:PBSnapshot)): boolean, string?
 ---@field peek fun(): PBSnapshot?, string?
 ---@field load fun(stage?:fun(data:PBSnapshot)): PBSnapshot?, string?
----@field save fun(data: PBSnapshot): boolean, string?
+---@field save fun(data: PBSnapshot, before_publish?:fun()): boolean, string?
 ---@field export fun(path: string, data: PBSnapshot)
 
 function M.identity(cwd)
@@ -166,18 +178,41 @@ function M.new(directory, cwd)
 		return data
 	end
 
-	function self.save(data)
+	function self.save(data, before_publish)
 		if not self.index then
-			return false, "store could not be loaded; repair it before saving"
+			return false, "Repair the project store and reload before saving"
 		end
-		return pcall(function()
+		local ok, err = pcall(function()
 			local encoded = encode(self.index.active, data)
 			Files.with_lock(directory, lock, function()
 				check_baseline()
-				Files.replace(self.path, encoded)
+				Files.replace(self.path, encoded, before_publish)
 				baseline, legacy_baseline = encoded, nil
 			end)
 		end)
+		if not ok then
+			return false, write_problem(tostring(err))
+		end
+		return true
+	end
+
+	-- A failed first opt-in must leave a legacy-only installation intact.
+	-- Record each file only after its rename succeeds. While still holding
+	-- the lock, remove just our unpublished bytes, never an existing file.
+	local function create_members(plan, data, created)
+		local function create(id, map)
+			local filename = path(id)
+			assert(not Files.read(filename), "profile ID already exists")
+			local bytes = encode(id, map)
+			Files.replace(filename, bytes)
+			created[filename] = bytes
+		end
+		create(plan.created, plan.copy and data or {})
+		if not baseline then
+			-- In a published index even an empty Default must exist, so
+			-- a lost snapshot is distinguishable from an empty collection.
+			create("default", data)
+		end
 	end
 
 	-- The index rename is the only publication point. New files are durable
@@ -191,31 +226,31 @@ function M.new(directory, cwd)
 			local target, bytes
 			if index.active ~= self.index.active then
 				target, bytes = read_member(index.active, true)
-			elseif plan.created then
-				-- Materialize even an empty Default on first opt-in. A missing
-				-- file in a published collection must never mean "start empty".
-				if not baseline then
-					local original = encode("default", data)
-					Files.replace(base, original)
-					baseline, legacy_baseline = original, nil
-				end
-				local new_path = path(plan.created)
-				assert(not Files.read(new_path), "profile ID already exists")
-				Files.replace(new_path, encode(plan.created, plan.copy and data or {}))
 			elseif plan.deleted then
 				read_member(plan.deleted, true)
 			end
-			local published, reason = pcall(Files.replace, index_path, encoded, target and function()
-				stage(target)
-			end or nil)
+			local created = {}
+			local published, reason = pcall(Files.replace, index_path, encoded, function()
+				if target then
+					stage(target)
+				elseif plan.created then
+					create_members(plan, data, created)
+				end
+			end)
 			if not published then
-				if plan.created then
-					vim.uv.fs_unlink(path(plan.created))
+				for filename, content in pairs(created) do
+					local readable, current = pcall(Files.read, filename)
+					if readable and current == content then
+						vim.uv.fs_unlink(filename)
+					end
 				end
 				error(reason, 0)
 			end
 
 			self.index, index_raw = index, encoded
+			if created[base] then
+				baseline, legacy_baseline = created[base], nil
+			end
 			if target then
 				self.path, baseline, legacy_baseline = path(index.active), bytes, nil
 			elseif plan.deleted and not vim.uv.fs_unlink(path(plan.deleted)) then

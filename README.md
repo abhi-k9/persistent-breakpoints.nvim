@@ -66,8 +66,10 @@ renames the active named profile. `:PBProfileDelete {name}` asks before
 deleting an inactive named profile. Enter names with spaces as written.
 Default is permanent. Finish debugging before changing profiles.
 
-Switching saves the source first. If that fails, export unsaved changes with
-`:PBExport {new-file}` before quitting. See `:help persistent-breakpoints-profiles`
+Switching saves the source first. If DAP cannot restore the destination,
+the plugin attempts to put the original signs back. Review `:PBList` and
+export unsaved changes with `:PBExport {new-file}` before quitting.
+See `:help persistent-breakpoints-profiles`
 for the Lua API and [profile recovery](doc/reliability.md#profile-recovery-and-downgrade)
 before restoring a backup or downgrading.
 
@@ -87,7 +89,9 @@ These commands, including list, diff and export, use the active profile.
 Use a named file buffer to set breakpoints. Press Escape or Ctrl-C to discard
 all answers. If the cursor, file, text, window, project, profile or target breakpoint
 changes while you type, the plugin cancels the edit. Review the location and
-start the command again.
+start the command again. If DAP rejects a placement, a previously saved
+breakpoint can appear as `[unresolved]`. After correcting the problem, retry
+with `:lua require("persistent-breakpoints.api").load_breakpoints()`.
 
 During nvim-dap's **Run to Cursor**, the plugin keeps the last project
 snapshot and pauses edits until DAP restores the original signs. If you join
@@ -127,8 +131,9 @@ Follow one `:PBToggleBreakpoint` from the cursor to disk and back.
    Keymaps and integrations use that same function.
 2. In [core.lua](lua/persistent-breakpoints/core.lua), `toggle()` checks the
    target and asks [debugger.lua](lua/persistent-breakpoints/debugger.lua)
-   to toggle the sign. The plugin tracks that buffer and captures its new sign
-   positions while retaining the rest of the project.
+   to toggle the sign. It checks the result in that buffer and passes the
+   same sign list to [capture.lua](lua/persistent-breakpoints/capture.lua).
+   Capture updates just that file in the active collection.
    [tracking.lua](lua/persistent-breakpoints/tracking.lua) checks renames
    before [records.lua](lua/persistent-breakpoints/records.lua) combines
    live and unresolved lines.

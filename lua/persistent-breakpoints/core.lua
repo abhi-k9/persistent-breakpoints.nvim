@@ -7,6 +7,7 @@ local Debugger = require("persistent-breakpoints.debugger")
 local Tracking = require("persistent-breakpoints.tracking")
 local Restore = require("persistent-breakpoints.restore")
 local Records = require("persistent-breakpoints.records")
+local Capture = require("persistent-breakpoints.capture")
 local Project = require("persistent-breakpoints.project")
 local Profiles = require("persistent-breakpoints.profiles")
 local M = {}
@@ -60,129 +61,13 @@ local function track(buf, name)
 	end
 end
 
-local function capture_buffer(buf, points)
-	local entry = project.tracked[buf]
-	local name = Debugger.filename(buf)
-	if not entry or not name or not vim.api.nvim_buf_is_loaded(buf) then
-		return true
-	end
-	-- Reject an ambiguous name before capture can consume a pending line.
-	local action = Tracking.action(project, buf, name, warn)
-	if not action then
-		return false
-	end
-	local old, pending = entry.path, entry.pending
-	-- A retry may verify live signs but must not consume unresolved entries
-	-- or import edits made in another workspace into the retained snapshot.
-	local ok, normalized =
-		pcall(Records.capture, name, points or {}, project.blocked and vim.deepcopy(pending) or pending)
-	if not ok then
-		warn(tostring(normalized) .. ". Keeping the previous snapshot for " .. name)
-		return false
-	end
-	if project.blocked then
-		if name ~= old or not vim.deep_equal(normalized, project.data[old] or {}) then
-			warn("Live breakpoints changed in " .. name .. ". Return to " .. project.store.root .. " to review them")
-			return false
-		end
-		return true
-	end
-	if action == "move" and project.data[old] then
-		project.data[old], project.dirty = nil, true
-	end
-	if name ~= old then
-		Tracking.track(project, buf, name, pending)
-	end
-	if not vim.deep_equal(normalized, project.data[name] or {}) then
-		-- Removing the last breakpoint also removes the file from the map.
-		-- The versioned store itself remains to suppress legacy re-imports.
-		project.data[name] = #normalized > 0 and normalized or nil
-		project.dirty = true
-	end
-	return true
-end
-
-local function check_untracked(buf, points, adopt)
-	local name = Debugger.filename(buf)
-	if not name then
-		return true
-	end
-	-- :bunload can leave signs behind. They are safe to clear on a switch
-	-- only when the previous capture already accounts for every live sign.
-	if not vim.api.nvim_buf_is_loaded(buf) then
-		local saved = Records.by_line(project.data[name] or {})
-		for _, bp in ipairs(points) do
-			if not saved[bp.line] or not Records.same_fields(bp, saved[bp.line]) then
-				warn("Open " .. name .. " and review its DAP breakpoints before saving")
-				return false
-			end
-		end
-		return true
-	end
-	if not adopt then
-		warn(
-			("Review untracked DAP breakpoints in %s. Call store_breakpoints() in %s to include them"):format(
-				name,
-				project.store.root
-			)
-		)
-		return false
-	end
-	if not Tracking.action(project, buf, name, warn) then
-		return false
-	end
-	track(buf, name)
-	return true
-end
-
--- Local events read one buffer. Snapshot, reload, project switch and shutdown
--- collect all tracked buffers once, including edits made directly through DAP.
-local function capture(buf, adopt, leaving)
-	if buf then
-		if not project.tracked[buf] then
-			return true
-		end
-		return capture_buffer(buf, Debugger.get(buf)[buf])
-	end
-	if not leaving and not adopt and not next(project.tracked) then
-		return true
-	end
-	local all = Debugger.get()
-	local complete = true
-	if adopt or leaving then
-		for target, points in pairs(all) do
-			if not project.tracked[target] and not check_untracked(target, points, adopt) then
-				complete = false
-			end
-		end
-	end
-	for target in pairs(project.tracked) do
-		if not capture_buffer(target, all[target]) then
-			complete = false
-		end
-	end
-	return complete, next(all) ~= nil, all
-end
-
--- Keep raw I/O and JSON diagnostics out of automatic notifications. They
--- can contain full filenames and fragments of user-supplied expressions.
-local function write_problem(err)
-	if err:find("another editor", 1, true) then
-		return "Project changed in another editor"
-	end
-	if err:find("4 MiB", 1, true) then
-		return "Snapshot exceeds 4 MiB"
-	end
-	return "Cannot save breakpoints. Check the store, permissions and project lock"
-end
-
 local function flush()
 	if project.dirty then
 		-- A problem in one buffer must not block writes for other files.
 		-- An incomplete capture still prevents a destructive reload or switch.
 		local ok, err = project.store.save(project.data)
 		if not ok then
-			warn(write_problem(err) .. ". Changes remain in memory. Use :PBExport <file> before quitting")
+			warn(err .. ". Changes remain in memory. Use :PBExport <file> before quitting")
 			return false
 		end
 		project.dirty, project.notices = false, {}
@@ -190,20 +75,42 @@ local function flush()
 	return true
 end
 
--- Reload and switch both clear all live signs. Check for untracked edits
--- first, even when the plugin has no tracked buffers of its own.
-local function prepare_replacement()
-	-- dap.clear_breakpoints() enumerates all signs again to notify adapters.
-	-- Skip that call when the preflight already established there are none.
-	local complete, has_signs, signs = capture(nil, false, true)
-	return flush() and complete, has_signs, signs
+-- Only this handoff may finish a source save after cwd has changed.
+-- Keep the preflight signs for rollback even if no buffers were tracked.
+local function change_collection(action, plan, destination)
+	-- Empty creation, rename and deletion touch metadata without reading or
+	-- replacing live signs. Keep the disk conflict check for every operation.
+	local complete, signs = true, nil
+	if not plan or plan.copy or plan.index.active ~= project.store.index.active then
+		complete, signs = Capture.all(project, warn, "replace")
+	end
+	if not flush() or not complete then
+		return false, "Cannot save the source profile. Review :PBList and :PBExport"
+	end
+	local next_owner, message, staged =
+		Project.change(project, destination or project.store, plan, signs, settings.on_load_breakpoint)
+	if not next_owner then
+		return false, message
+	end
+	project = next_owner
+	Restore.finish(project, staged, settings.on_load_breakpoint, warn)
+	if message then
+		warn(message)
+	end
+	Profiles.emit(action, project.store.index)
+	return true
 end
 
-local function save(buf, adopt)
+local function save(buf, mode)
 	if project.applying or Debugger.temporary() or not owns_edits() then
 		return false
 	end
-	local complete = capture(buf, adopt)
+	local complete = true
+	if not buf then
+		complete = Capture.all(project, warn, mode)
+	elseif project.tracked[buf] then
+		complete = Capture.buffer(project, buf, Debugger.get(buf)[buf], warn)
+	end
 	return flush() and complete
 end
 
@@ -227,7 +134,6 @@ local function refresh(buf)
 		return false
 	end
 	local cwd = vim.fn.getcwd()
-	local has_signs
 	if project then
 		if same_root(cwd) then
 			project.blocked, project.pinned = nil, nil
@@ -248,42 +154,29 @@ local function refresh(buf)
 			end
 			return false
 		end
-		-- The cwd has already changed. Only this transition can finish the
-		-- source save before the destination takes ownership of the signs.
 		project.pinned = nil
-		local ready
-		ready, has_signs = prepare_replacement()
-		if not ready then
+		local ok, err = change_collection("project", nil, Store.new(directory, cwd))
+		if not ok then
 			project.blocked = cwd
-			warn(recovery(cwd))
-			return false
+			warn(project.recovery and err or err .. ". " .. recovery(cwd))
 		end
+		return ok
 	end
-	-- Read the destination before clearing DAP. A failed first load leaves
-	-- DAP usable but the store blocks writes until a successful reload.
+	-- First load has no source to roll back to. Merge existing live signs,
+	-- leaving DAP usable for recovery even if the store cannot be loaded.
 	local candidate = Store.new(directory, cwd)
 	local loaded = candidate.load()
 	if not loaded then
-		local message = "Cannot read project breakpoints. Store left untouched. "
-		if project then
-			project.blocked = cwd
-			warn(message .. recovery(cwd))
-			return false
-		end
-		warn(message .. "Check the profile index and snapshot in save_dir. Use :PBExport <file> before quitting")
+		warn(
+			"Cannot read project breakpoints. Store left untouched. "
+				.. "Check the profile index and snapshot in save_dir. Use :PBExport <file> before quitting"
+		)
 	end
-	if has_signs then
-		Debugger.clear()
-	end
-	local switched = project ~= nil
 	project = Project.new(candidate, loaded or {})
 	if Debugger.temporary() then
 		project.deferred = true
 	else
 		apply()
-	end
-	if switched then
-		Profiles.emit("project", project.store.index)
 	end
 	return loaded ~= nil
 end
@@ -343,46 +236,47 @@ function M.changed()
 	return save(buf)
 end
 
-function M.toggle()
+local function edit(fields, source_line)
 	local buf, name = target_buffer()
-	if not buf then
+	if not buf or (source_line and not M.unresolved(buf, source_line)) then
 		return false
 	end
-	Debugger.toggle()
+	local owner = project
+	local ok, points, removed = Debugger.edit(buf, fields)
+	if project ~= owner or not owns_edits() or Debugger.temporary() then
+		return false
+	end
+	if not ok then
+		if removed then
+			-- A later capture must not interpret a lost sign as an explicit
+			-- deletion. Retry its last live fields on the next refresh.
+			track(buf, name)
+			project.tracked[buf].pending[removed.line] = Records.copy(removed)
+		end
+		notify("DAP did not complete the edit. Review :PBList and retry")
+		return false
+	end
 	track(buf, name)
-	return save(buf)
+	if source_line then
+		project.tracked[buf].pending[source_line] = nil
+	end
+	return Capture.buffer(project, buf, points, warn) and flush()
+end
+
+function M.toggle()
+	return edit()
 end
 
 function M.clear()
 	if not editable() then
 		return false
 	end
-	-- Commit the empty map first so a rejected clear leaves live signs intact.
-	local ok, err = project.store.save({})
+	local ok, err = Project.clear(project)
 	if not ok then
-		notify(write_problem(err) .. ". Clear cancelled")
+		notify(err)
 		return false
 	end
-	Debugger.clear()
 	project = Project.new(project.store, {}, project.pinned)
-	return true
-end
-
-local function change_collection(action, plan)
-	local ready, _, signs = prepare_replacement()
-	if not ready then
-		return false, "Cannot save the source profile. Review :PBList and :PBExport"
-	end
-	local next_owner, message, staged = Project.change(project, plan, signs, settings.on_load_breakpoint)
-	if not next_owner then
-		return false, message
-	end
-	project = next_owner
-	Restore.finish(project, staged, settings.on_load_breakpoint, warn)
-	if message then
-		warn(message)
-	end
-	Profiles.emit(action, project.store.index)
 	return true
 end
 
@@ -404,7 +298,7 @@ function M.store_all(clear)
 	if clear == true then
 		return M.clear()
 	end
-	return editable() and save(nil, true)
+	return editable() and save(nil, "adopt")
 end
 
 ---@return PBSnapshot, string
@@ -413,7 +307,7 @@ function M.snapshot()
 	-- Views and recovery exports can still use the last stable snapshot
 	-- during Run to Cursor or a load callback.
 	if not project.applying and not Debugger.temporary() and owns_edits() then
-		capture()
+		Capture.all(project, warn)
 	end
 	return vim.deepcopy(project.data), project.store.path
 end
@@ -466,7 +360,7 @@ function M.change_profile(action, name, new_name)
 	if action == "save" then
 		-- Explicit save, like store_breakpoints(), opts in to raw DAP signs.
 		-- Even a clean snapshot must not claim success against a stale index.
-		local complete = capture(nil, true)
+		local complete = Capture.all(project, warn, "adopt")
 		local saved
 		if project.dirty then
 			saved = flush()
@@ -542,12 +436,7 @@ function M.edit_target(source_line)
 		local result = {}
 		for _, bp in ipairs(Debugger.get(buf)[buf] or {}) do
 			if bp.line == cursor[1] or bp.line == source_line then
-				result[#result + 1] = {
-					line = bp.line,
-					condition = bp.condition,
-					hitCondition = bp.hitCondition,
-					logMessage = bp.logMessage,
-				}
+				result[#result + 1] = Records.copy(bp)
 			end
 		end
 		return result
@@ -581,17 +470,7 @@ function M.set_breakpoint(fields, source_line)
 	for _, key in ipairs(Records.fields) do
 		vim.validate(key, fields[key], "string", true)
 	end
-	local buf, name = target_buffer()
-	if not buf or (source_line and not M.unresolved(buf, source_line)) then
-		return false
-	end
-	Debugger.set(fields)
-	track(buf, name)
-	if source_line then
-		-- Consume the old location only after placement at the cursor succeeds.
-		project.tracked[buf].pending[source_line] = nil
-	end
-	return save(buf)
+	return edit(fields, source_line)
 end
 
 local function register_events()
