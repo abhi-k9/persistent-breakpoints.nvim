@@ -6,9 +6,18 @@ local function warn(message)
 	vim.notify(message, vim.log.levels.WARN)
 end
 
+local function current(api)
+	local name, err = api.active_profile()
+	if name then
+		vim.notify("Active breakpoint profile: " .. name)
+	else
+		warn(err)
+	end
+end
+
 local function report(ok, reason)
 	if ok then
-		vim.notify("Active breakpoint profile: " .. require("persistent-breakpoints.api").active_profile())
+		current(require("persistent-breakpoints.api"))
 	else
 		warn(reason)
 	end
@@ -39,6 +48,21 @@ local function confirm(api, name, valid)
 			end
 		end)
 	)
+end
+
+-- Only offer a destructive prompt for a name from the loaded collection.
+-- The API still validates the operation again after confirmation.
+local function request_delete(api, name)
+	local rows, err = api.list_profiles()
+	if not rows then
+		return warn(err)
+	end
+	for _, row in ipairs(rows) do
+		if row.name == name and not row.default and not row.active then
+			return confirm(api, name, require("persistent-breakpoints.core").profile_guard())
+		end
+	end
+	warn("Choose an inactive named profile from :PBProfiles")
 end
 
 local function actions(api, row, valid)
@@ -92,7 +116,7 @@ local function picker(api)
 				if type(item) == "string" then
 					return item
 				end
-				local label = item.active and " (active)" or item.previous and " (previous)" or ""
+				local label = item.active and " (active)" or item.previous and " (previous)" or " (inactive)"
 				return item.name .. label
 			end,
 		},
@@ -114,38 +138,34 @@ local function picker(api)
 	)
 end
 
+local function command(name, nargs, callback)
+	vim.api.nvim_create_user_command(name, function(opts)
+		local api = require("persistent-breakpoints.api")
+		if type(callback) == "string" then
+			report(api[callback](opts.args))
+		else
+			callback(api, opts.args)
+		end
+	end, { nargs = nargs, force = true })
+end
+
+-- Keep names intact, including spaces. Never interpolate them into Ex or Lua.
 function M.register()
-	local function command(suffix, takes_name, callback)
-		vim.api.nvim_create_user_command("PBProfile" .. suffix, function(opts)
-			callback(require("persistent-breakpoints.api"), opts.args)
-		end, { nargs = takes_name and "+" or 0, force = true })
-	end
-	command("s", false, picker)
-	command("Current", false, function(api)
-		report(api.active_profile())
-	end)
-	command("Inspect", true, function(_, name)
+	command("PBProfiles", 0, picker)
+	command("PBProfileCurrent", 0, current)
+	command("PBProfileSave", 0, "save_profile")
+	command("PBProfileDefault", 0, "default_profile")
+	command("PBProfilePrevious", 0, "previous_profile")
+	command("PBProfileCreate", "+", "create_profile")
+	command("PBProfileSaveAs", "+", "save_profile_as")
+	command("PBProfileUse", "+", "use_profile")
+	command("PBProfileDelete", "+", request_delete)
+	command("PBProfileInspect", "+", function(_, name)
 		require("persistent-breakpoints.views").inspect(name)
 	end)
-	command("Rename", true, function(api, name)
+	command("PBProfileRename", "+", function(api, name)
 		report(api.rename_profile(api.active_profile(), name))
 	end)
-	command("Delete", true, function(api, name)
-		confirm(api, name, require("persistent-breakpoints.core").profile_guard())
-	end)
-	for suffix, method in pairs({
-		Create = "create_profile",
-		SaveAs = "save_profile_as",
-		Use = "use_profile",
-		Save = "save_profile",
-		Default = "default_profile",
-		Previous = "previous_profile",
-	}) do
-		local takes_name = suffix == "Create" or suffix == "SaveAs" or suffix == "Use"
-		command(suffix, takes_name, function(api, name)
-			report(api[method](name))
-		end)
-	end
 end
 
 return M

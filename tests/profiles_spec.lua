@@ -695,6 +695,24 @@ describe("project profiles", function()
 		assert.equals(1, #points())
 	end)
 
+	it("asks for confirmation only for an existing inactive named profile", function()
+		assert(api.create_profile("Selected"))
+		assert(api.use_profile("Selected"))
+		local prompts = 0
+		replace(vim.ui, "select", function(_, _, cb)
+			prompts = prompts + 1
+			cb(nil)
+		end)
+		vim.cmd("PBProfileDelete Default")
+		vim.cmd("PBProfileDelete Selected")
+		vim.cmd("PBProfileDelete Missing")
+		assert.equals(0, prompts)
+		assert(api.default_profile())
+		vim.cmd("PBProfileDelete Selected")
+		assert.equals(1, prompts)
+		assert.equals(2, #api.list_profiles())
+	end)
+
 	it("cancels delayed picker input and confirmations across owner changes", function()
 		local answer, confirm
 		replace(vim.ui, "input", function(_, cb)
