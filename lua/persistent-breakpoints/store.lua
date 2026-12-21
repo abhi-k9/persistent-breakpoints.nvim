@@ -196,6 +196,25 @@ function M.new(directory, cwd)
 		return true
 	end
 
+	-- A failed first opt-in must leave a legacy-only installation intact.
+	-- Record each file only after its rename succeeds. While still holding
+	-- the lock, remove just our unpublished bytes, never an existing file.
+	local function create_members(plan, data, created)
+		local function create(id, map)
+			local filename = path(id)
+			assert(not Files.read(filename), "profile ID already exists")
+			local bytes = encode(id, map)
+			Files.replace(filename, bytes)
+			created[filename] = bytes
+		end
+		create(plan.created, plan.copy and data or {})
+		if not baseline then
+			-- In a published index even an empty Default must exist, so
+			-- a lost snapshot is distinguishable from an empty collection.
+			create("default", data)
+		end
+	end
+
 	-- The index rename is the only publication point. New files are durable
 	-- before they become reachable. Deletion retires the reference first.
 	function self.change(plan, data, stage)
@@ -207,31 +226,31 @@ function M.new(directory, cwd)
 			local target, bytes
 			if index.active ~= self.index.active then
 				target, bytes = read_member(index.active, true)
-			elseif plan.created then
-				-- Materialize even an empty Default on first opt-in. A missing
-				-- file in a published collection must never mean "start empty".
-				if not baseline then
-					local original = encode("default", data)
-					Files.replace(base, original)
-					baseline, legacy_baseline = original, nil
-				end
-				local new_path = path(plan.created)
-				assert(not Files.read(new_path), "profile ID already exists")
-				Files.replace(new_path, encode(plan.created, plan.copy and data or {}))
 			elseif plan.deleted then
 				read_member(plan.deleted, true)
 			end
-			local published, reason = pcall(Files.replace, index_path, encoded, target and function()
-				stage(target)
-			end or nil)
+			local created = {}
+			local published, reason = pcall(Files.replace, index_path, encoded, function()
+				if target then
+					stage(target)
+				elseif plan.created then
+					create_members(plan, data, created)
+				end
+			end)
 			if not published then
-				if plan.created then
-					vim.uv.fs_unlink(path(plan.created))
+				for filename, content in pairs(created) do
+					local readable, current = pcall(Files.read, filename)
+					if readable and current == content then
+						vim.uv.fs_unlink(filename)
+					end
 				end
 				error(reason, 0)
 			end
 
 			self.index, index_raw = index, encoded
+			if created[base] then
+				baseline, legacy_baseline = created[base], nil
+			end
 			if target then
 				self.path, baseline, legacy_baseline = path(index.active), bytes, nil
 			elseif plan.deleted and not vim.uv.fs_unlink(path(plan.deleted)) then

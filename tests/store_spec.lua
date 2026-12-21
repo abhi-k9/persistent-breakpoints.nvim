@@ -351,6 +351,50 @@ describe("breakpoint storage", function()
 		assert.equals(2, #vim.fn.readdir(dir))
 	end)
 
+	it("leaves no migration behind if the first profile cannot be published", function()
+		vim.fn.mkdir(dir, "p")
+		local legacy = dir .. "/" .. root:gsub(vim.fn.has("win32") == 1 and "[:/\\]" or "/", "_") .. ".json"
+		vim.fn.writefile({ vim.json.encode(points) }, legacy)
+		local original = vim.fn.readblob(legacy)
+		local other = Store.new(dir, root)
+		assert.same(points, other.load())
+		assert.same(points, store.load())
+		local rename = vim.uv.fs_rename
+		for _, suffix in ipairs({ ".profile-", ".profiles.json" }) do
+			fault("fs_rename", function(from, to)
+				if to:find(suffix, 1, true) then
+					return nil, "publication failed"
+				end
+				return rename(from, to)
+			end)
+			assert.is_false(change("save_as", "Copy"))
+			vim.uv.fs_rename = rename
+			assert.same(original, vim.fn.readblob(legacy))
+			assert.equals(1, #vim.fn.readdir(dir))
+			assert.is_true(other.verify())
+			assert.is_true(store.verify())
+		end
+		assert.is_true(change("save_as", "Copy"))
+		assert.same(points, store.inspect(Profiles.find(store.index, "Copy")))
+		assert.is_false(other.verify())
+	end)
+
+	it("leaves independently changed bytes alone when undoing a first opt-in", function()
+		assert(store.load())
+		local rename = vim.uv.fs_rename
+		fault("fs_rename", function(from, to)
+			if to == store.path .. ".profiles.json" then
+				vim.fn.writefile({ "external" }, store.path)
+				return nil, "publication failed"
+			end
+			return rename(from, to)
+		end)
+		assert.is_false(change("create", "New"))
+		assert.same({ "external" }, vim.fn.readfile(store.path))
+		assert.equals(1, #vim.fn.readdir(dir))
+		assert.is_false(store.save({}))
+	end)
+
 	it("keeps legacy records and isolates versioned profile contents by ID", function()
 		vim.fn.mkdir(dir, "p")
 		local legacy = dir .. "/" .. root:gsub(vim.fn.has("win32") == 1 and "[:/\\]" or "/", "_") .. ".json"
