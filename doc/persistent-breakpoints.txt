@@ -3,6 +3,7 @@
                                                       *persistent-breakpoints*
 Setup and project selection                     |persistent-breakpoints-setup|
 Commands                                     |persistent-breakpoints-commands|
+Breakpoint profiles                          |persistent-breakpoints-profiles|
 Lua API                                           |persistent-breakpoints-api|
 
 ==============================================================================
@@ -53,8 +54,9 @@ reselects the target for each placement and rejects nested breakpoint edits.
 ==============================================================================
 Commands                                     *persistent-breakpoints-commands*
 
-Escape and CTRL-C cancel all prompts in an edit. A change to the window,
-buffer, filename, cursor, buffer text, project or target breakpoint during
+The following commands use the active profile. Escape and CTRL-C cancel all
+prompts in an edit. A change to the window, buffer, filename, cursor,
+buffer text, project, active profile or target breakpoint during
 input cancels the edit. Check the location before trying again.
 
 :PBToggleBreakpoint                                      *:PBToggleBreakpoint*
@@ -87,8 +89,8 @@ input cancels the edit. Check the location before trying again.
         Drop that unresolved line from the current file's saved breakpoints.
 
 :PBClearAllBreakpoints                                *:PBClearAllBreakpoints*
-        Save an empty project store, then clear live DAP breakpoints. If the
-        save fails, live breakpoints stay active.
+        Empty the active profile and clear all live DAP signs. If the save
+        fails, live breakpoints stay active. Other profiles are unchanged.
 
 :PBDiff                                                              *:PBDiff*
         Compare the project's store on disk with this editor's snapshot,
@@ -104,9 +106,100 @@ input cancels the edit. Check the location before trying again.
         the winning store's breakpoints field to reconcile the changes.
 
 ==============================================================================
+Breakpoint profiles                          *persistent-breakpoints-profiles*
+
+Each project starts with its existing collection, Default. One profile is
+active across the editor. The project remembers its selection across restarts.
+Edits save automatically. Before switching, the plugin captures moved signs
+and saves pending changes. If saving or staging fails, check |:PBList| and
+use |:PBExport| before quitting. Review untracked DAP signs before switching.
+
+Names are exact, unquoted UTF-8 strings of 1 to 128 bytes. Internal spaces
+are welcome. Avoid control characters, surrounding spaces, trailing dots,
+path separators, Windows device names and the characters < > : " | ? *.
+Names must be unique under tolower(). Use the original spelling for lookup.
+
+:PBProfiles                                                      *:PBProfiles*
+        Browse profiles with |vim.ui.select()|. Select a row to inspect,
+        activate, rename or delete it. Create and rename use |vim.ui.input()|.
+        Cancelling or changing projects during a prompt abandons the action.
+
+:PBProfileCurrent                                          *:PBProfileCurrent*
+        Show the active profile.
+
+:PBProfileInspect {name}                                   *:PBProfileInspect*
+        Show the selected collection in quickfix without activating it.
+        [inactive] entries have no live status. Jumping opens the file with
+        the active profile's breakpoints.
+
+:PBProfileCreate {name}                                     *:PBProfileCreate*
+:PBProfileSaveAs {name}                                     *:PBProfileSaveAs*
+        Create an empty profile or copy the full active collection with
+        SaveAs. Neither command activates or overwrites a profile. Example >
+            :PBProfileSaveAs Startup
+            :PBProfileCreate Memory debugging
+<
+:PBProfileSave                                                *:PBProfileSave*
+        Adopt live DAP breakpoints in loaded named files and save changes.
+        A clean save checks for conflicting writes.
+
+:PBProfileUse {name}                                           *:PBProfileUse*
+:PBProfilePrevious                                        *:PBProfilePrevious*
+:PBProfileDefault                                          *:PBProfileDefault*
+        Activate by name, swap with the previous selection or select Default.
+        Selecting the current profile or a missing previous profile fails.
+
+:PBProfileRename {new-name}                                 *:PBProfileRename*
+        Rename the active named profile. Use |:PBProfiles| for inactive ones.
+        Renaming preserves selection and history. Default cannot be renamed.
+
+:PBProfileDelete {name}                                     *:PBProfileDelete*
+        Confirm deletion of an inactive named profile. Default is permanent.
+        Deleting the previous profile clears the previous selection.
+
+During debugging, only inspection, ordinary breakpoint edits and saving are
+available. Run to Cursor also suspends edits and saving. Profile changes
+in another editor block stale writes. Export pending changes before closing
+that editor. With a clean snapshot, reload_breakpoints() adopts disk state.
+Back up the entire save_dir before repair. For downgrade, return to Default,
+close editors and keep the index and named snapshots together for re-upgrade.
+
+Profile API ~
+
+Use require("persistent-breakpoints.api"). Queries return a value or nil
+and a reason. Lists and snapshots are detached copies.
+
+    active_profile()             Current name.
+    list_profiles()              Default first, then sorted by name. Each row
+                                 has name and active, default, previous flags.
+    profile_snapshot(name)       File map as returned by snapshot().
+                                 An inactive query reads just that collection
+                                 and verifies the project index.
+
+Mutations return true on success or false and a reason. delete_profile()
+does not prompt. Confirm with the user before calling it from a picker.
+
+    create_profile(name)         save_profile()          save_profile_as(name)
+    use_profile(name)            previous_profile()      default_profile()
+    rename_profile(old, new)     delete_profile(name)
+
+                                                       *PBProfileChanged*
+The User event PBProfileChanged runs after a committed change, workspace
+switch or explicit reload. Its data.active is the current name. data.action
+is create, save_as, use, previous, default, rename, delete, project or reload.
+Query active_profile() initially. Saves and failed changes emit no event.
+Example for refreshing a status line >lua
+
+    vim.api.nvim_create_autocmd("User", {
+      pattern = "PBProfileChanged",
+      callback = function() vim.cmd.redrawstatus() end,
+    })
+<
+==============================================================================
 Lua API                                           *persistent-breakpoints-api*
 
-Use require("persistent-breakpoints.api") for mappings and integrations. >lua
+For profiles see |persistent-breakpoints-profiles|. Use the same module for
+mappings and integrations. >lua
 
     local bp = require("persistent-breakpoints.api")
     bp.set_breakpoint({ condition = "x > 0", hitCondition = "5" })

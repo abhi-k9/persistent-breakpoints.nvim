@@ -36,6 +36,33 @@ belong to the original project. After termination/disconnect, a scheduled refres
 or subsequent buffer/directory event reconciles cwd. Failed saves and unreadable
 destinations block edits, including clear, even if a debugger starts later.
 
+### Named collections
+
+The active profile owns the live signs, tracked buffers and unresolved queue.
+Saving, clearing, listing, comparing and exporting all use this collection.
+Inactive profiles are independent snapshots. A rename, copy or line edit in
+one collection leaves the others at their saved paths and lines. A missing
+source file keeps its records until explicitly cleared. Opening a matching
+file after activation retries restoration.
+
+Session files restore the workspace. When a session returns to a project,
+the plugin loads that project's latest persisted selection. Restoring a
+session in the same workspace keeps the current in-memory collection.
+
+Create makes an empty collection. Save As copies the active collection,
+including unloaded files. Both leave the current selection in place. To adopt
+untracked DAP breakpoints first review them, then run `:PBProfileSave`.
+Profile changes pause during debugging. Ordinary edits and explicit saves
+continue in the pinned project except during Run to Cursor.
+
+On activation the plugin saves pending source edits and checks both the
+snapshot and index against disk under one project lock. It validates the
+destination, stages the selection file and verifies the new DAP signs.
+Lines beyond the file end stay unresolved. Only then does the plugin replace
+the index and run load hooks. Failure during placement or replacement restores
+the original signs. If DAP also fails during rollback, edits freeze to protect
+the saved source. Export, close and restart before making more changes.
+
 ### Renames and copies
 
 A breakpoint belongs to a file path. Neovim keeps the buffer number and its
@@ -118,6 +145,8 @@ are blocked until restoration finishes.
 | Neovim requests a named file buffer | Open the source file or save the unnamed buffer first. Quickfix, terminal and virtual URI buffers lack a persistent file target. |
 | A reload failed during a temporary read error | Restore read access and retry. The previous successful load still supplies the comparison baseline. If another editor saved in the meantime, follow the recovery steps below. |
 | The first load failed | Export any edits before closing. Back up and repair the store, then reopen the project. An editor with unsaved changes refuses to reload over them. |
+| The picker reports a changed project or profile | Reopen `:PBProfiles` in the intended directory. Reloading or replacing a profile invalidates an outstanding confirmation. |
+| A profile cannot activate | Check for a running debugger, untracked DAP signs, a conflicting editor, damaged JSON, a stale lock or denied writes. Inspect the destination with `:PBProfileInspect {name}`. |
 
 ## Storage and migration
 
@@ -151,6 +180,45 @@ successful change writes the versioned copy and leaves the legacy bytes
 untouched. A changed legacy file blocks migration. Review old records if
 directory aliases or underscores in project names could have caused a collision.
 
+### Profile files
+
+The original v1 file remains Default. No index is required until the first
+Create or Save As, which also writes a v1 Default if needed. With `<base>`
+standing for the full v1 filename including `.json`, the siblings are
+
+| File | Purpose |
+| --- | --- |
+| `<base>.profiles.json` | Version 1 index with canonical root, a revision token, names keyed by ID, active ID and optional previous ID |
+| `<base>.profile-<id>.json` | Version 1 snapshot with an additional `profile` field matching its ID |
+| `<base>.lock` | Shared writer lock for Default, all named snapshots and the index |
+
+Default uses the ID `default`. Named IDs are 32 random hexadecimal digits.
+Display names never form paths. A rename changes only metadata. Each index
+change gets a fresh revision so a switch away and back still invalidates an
+older editor. Startup reads only the index and selected file. Each document
+has its own 4 MiB bound. A new snapshot is written before its index entry,
+and a deleted entry is retired before unlinking the file. An interruption
+can therefore leave an unreferenced snapshot. Preserve it for review.
+
+### Profile recovery and downgrade
+
+1. If possible, use `:PBExport {new-file}` for unsaved edits. An export covers
+   only the active snapshot. It contains sensitive paths and expressions.
+2. Close all editors and privately back up the **entire** checkpoint directory.
+   Restore the index and matching snapshot files together. Check each root,
+   ID and version. Never replace a missing named file with an empty Default.
+3. A corrupt index, invalid selection or missing selected file blocks loading.
+   If the index itself disappears, an editor that loaded it rejects a reload.
+   A fresh editor cannot distinguish its absence from an older installation
+   and opens Default. Recover a missing index from backup before creating
+   profiles. There is no automatic scan or import of orphan files.
+4. Reopen the project. Check `:PBProfileCurrent`, `:PBProfiles` and `:PBList`.
+   Reconcile exported entries with the matching profile's `breakpoints` map.
+
+For a planned downgrade, save, select Default, close all editors and make
+the backup above. Earlier v1 versions use Default only. Keep the siblings
+for re-upgrade. Never mix versions in concurrent editors.
+
 When upgrading, install one copy of the plugin and keep any custom `save_dir`.
 Relative paths resolve at setup. Avoid running old and new versions together.
 For rollback, close editors and back up the checkpoint directory before
@@ -166,9 +234,17 @@ clear or retry a pending save with
 
 ### Another editor saved first
 
+Selection is shared on disk. Each editor keeps its own loaded selection
+until it switches workspaces or explicitly reloads. For a clean snapshot,
+`:lua require("persistent-breakpoints.api").reload_breakpoints()` adopts the
+published selection. A stale editor cannot save over a renamed, deleted or
+reselected profile. If you have pending changes, follow these steps.
+
 1. In the editor with the rejected save, run `:PBDiff`. Quickfix shows the
    differences between disk and memory, including closed files. This preview
-   preserves conflict detection.
+   preserves conflict detection. The comparison uses your loaded profile,
+   even if the other editor selected a different one. If it was deleted,
+   proceed directly to export.
 2. Export the pending snapshot to a new file in an existing private backup
    directory. Keep it outside version control. Absolute paths, conditions,
    hit counts and log messages can contain sensitive details.
@@ -188,9 +264,9 @@ clear or retry a pending save with
 
 Back up malformed stores before repairing the JSON or restoring a reviewed
 backup. Deleting a versioned file can expose old legacy state again. To clear
-the project use `:PBClearAllBreakpoints`.
+the active profile use `:PBClearAllBreakpoints`.
 
-A writer holds `<store>.lock` while checking the last known bytes, writing
+A writer holds `<base>.lock` while checking the last known bytes, writing
 and flushing a temporary sibling, verifying it and renaming it over the
 destination. After an interruption, close all relevant editors, back up the
 directory and remove only confirmed stale `.lock` and `.tmp-*` files.

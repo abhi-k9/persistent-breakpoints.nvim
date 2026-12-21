@@ -30,14 +30,15 @@ local function show(title, items, empty)
 	end
 end
 
-function M.list()
-	local data = core.snapshot()
+local function show_snapshot(data, title, active)
 	-- Only loaded buffers have a restore queue. Looking them up by path lets
 	-- us label closed files without loading them as a side effect.
 	local loaded = {}
-	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-		if vim.api.nvim_buf_is_loaded(buf) then
-			loaded[vim.api.nvim_buf_get_name(buf)] = buf
+	if active then
+		for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+			if vim.api.nvim_buf_is_loaded(buf) then
+				loaded[vim.api.nvim_buf_get_name(buf)] = buf
+			end
 		end
 	end
 	local items = {}
@@ -45,7 +46,9 @@ function M.list()
 		local buf = loaded[path]
 		for _, bp in ipairs(data[path]) do
 			local status = ""
-			if not buf then
+			if not active then
+				status = "[inactive] "
+			elseif not buf then
 				status = "[unloaded] "
 			elseif core.unresolved(buf, bp.line) then
 				status = "[unresolved] "
@@ -53,7 +56,21 @@ function M.list()
 			items[#items + 1] = { filename = path, lnum = bp.line, text = status .. describe(bp) }
 		end
 	end
-	show("Project breakpoints", items, "No project breakpoints")
+	show(title, items, active and "No project breakpoints" or "No breakpoints in this profile")
+end
+
+function M.list()
+	show_snapshot(core.snapshot(), "Project breakpoints", true)
+end
+
+function M.inspect(name)
+	local data, err = core.profile_snapshot(name)
+	if not data then
+		vim.notify(err, vim.log.levels.WARN)
+		return
+	end
+	local index = assert(core.profile_index())
+	show_snapshot(data, "Breakpoint profile · " .. name, name == index.names[index.active])
 end
 
 local function difference(items, path, before, after)

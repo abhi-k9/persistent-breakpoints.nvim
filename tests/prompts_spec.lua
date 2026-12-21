@@ -96,6 +96,17 @@ describe("interactive breakpoint targets", function()
 		end)
 	end
 
+	it("rejects an edit if the active profile changed during input", function()
+		assert(api.save_profile_as("Copy"))
+		local before = api.snapshot()
+		assert.is_false(input(api.edit_breakpoint, { "<C-U>other<CR>" }, function()
+			assert(api.use_profile("Copy"))
+		end))
+		assert.equals("Copy", api.active_profile())
+		assert.same(before, api.snapshot())
+		assert.same(before, api.profile_snapshot("Default"))
+	end)
+
 	local changes = {
 		["buffer replacement"] = function()
 			vim.api.nvim_set_current_buf(vim.api.nvim_create_buf(true, false))

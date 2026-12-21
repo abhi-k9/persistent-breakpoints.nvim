@@ -285,4 +285,167 @@ describe("breakpoint storage", function()
 		assert.is_nil(store.load())
 		assert.is_false(store.save({}))
 	end)
+
+	-- Keep profile filesystem coverage in the suite run on native Windows
+	-- and macOS too. The callback here stands in for DAP staging.
+	local Profiles = require("persistent-breakpoints.profiles")
+	local function change(action, name, new_name)
+		local plan, err = Profiles.plan(store.index, action, name, new_name)
+		if not plan then
+			return false, err
+		end
+		return store.change(plan, points, function() end)
+	end
+
+	it("validates portable names and never uses display text in a filename", function()
+		seed()
+		for _, name in ipairs({
+			"",
+			" ",
+			"..",
+			".",
+			"../a",
+			"a/b",
+			"a\\b",
+			"a:b",
+			"a|b",
+			"?",
+			"*",
+			"x<y",
+			"a\nb",
+			"a\0b",
+			"end.",
+			" trail",
+			"trail ",
+			"CON",
+			"aux.txt",
+			"nul",
+			"prn",
+			"com1",
+			"com¹.txt",
+			"LPT³",
+			"LPT9.log",
+			"DEFAULT",
+			string.rep("x", 129),
+			string.char(255),
+			string.char(237, 160, 128),
+			string.char(244, 144, 128, 128),
+		}) do
+			assert.is_false(change("create", name))
+		end
+		assert.equals(1, #vim.fn.readdir(dir))
+		assert.is_true(change("create", "雪 Render"))
+		assert.is_false(change("create", "雪 render"))
+		assert.is_false(change("rename", "雪 Render", "雪 Render"))
+		local id = Profiles.find(store.index, "雪 Render")
+		assert.is_nil(Profiles.find(store.index, "default"))
+		for _, path in ipairs(vim.fn.readdir(dir)) do
+			assert.is_nil(path:find("Render", 1, true))
+		end
+		assert.is_true(change("rename", "雪 Render", "Memory debugging"))
+		assert.equals(id, Profiles.find(store.index, "Memory debugging"))
+		assert.same({}, store.inspect(id))
+		assert.is_false(change("delete", "Default"))
+		assert.is_false(change("rename", "Default", "Other"))
+		assert.is_true(change("delete", "Memory debugging"))
+		assert.equals(2, #vim.fn.readdir(dir))
+	end)
+
+	it("keeps legacy records and isolates versioned profile contents by ID", function()
+		vim.fn.mkdir(dir, "p")
+		local legacy = dir .. "/" .. root:gsub(vim.fn.has("win32") == 1 and "[:/\\]" or "/", "_") .. ".json"
+		vim.fn.writefile({ vim.json.encode(points) }, legacy)
+		local original = vim.fn.readblob(legacy)
+		assert.same(points, store.load())
+		local default = store.path
+		assert.is_true(change("save_as", "One"))
+		assert.is_true(change("use", "One"))
+		local named = store.path
+		assert.is_not.equals(default, named)
+		assert.is_false(change("delete", "One"))
+		local native = { ["C:\\dir\\file.lua"] = { { line = 1 } }, ["\\\\host\\share\\file.lua"] = { { line = 4 } } }
+		assert.is_true(store.save(native))
+		assert.same(native, Store.new(dir, root).load())
+		assert.same(points, store.inspect("default"))
+		assert.is_true(change("default"))
+		assert.same(points, store.peek())
+		assert.same(original, vim.fn.readblob(legacy))
+		vim.fn.writefile(vim.fn.readfile(default), named)
+		assert.is_false(change("use", "One"))
+		assert.same(points, store.load())
+	end)
+
+	it("rejects a stale selection even when another editor switches away and back", function()
+		seed()
+		local other = Store.new(dir, root)
+		assert(other.load())
+		assert.is_true(change("create", "One"))
+		assert.is_false(other.save({}))
+		assert(other.load())
+		assert.is_true(change("use", "One"))
+		assert.is_true(change("previous"))
+		assert.is_false(other.save({}))
+		assert.same(points, other.load())
+		assert.is_true(other.save({}))
+		assert.is_false(change("use", "One"))
+		assert.equals("default", store.index.active)
+	end)
+
+	it("protects the index against lock contention, denied reads and failed publication", function()
+		seed()
+		local path = store.path .. ".profiles.json"
+		assert.is_false(pcall(store.export, path, points))
+		assert.is_true(change("create", "One"))
+		local raw_index = vim.fn.readblob(path)
+		vim.fn.writefile({ "held" }, store.path .. ".lock")
+		assert.is_false(change("use", "One"))
+		vim.fn.delete(store.path .. ".lock")
+		local open, rename = vim.uv.fs_open, vim.uv.fs_rename
+		fault("fs_open", function(name, flags, mode)
+			if name == path and flags == "r" then
+				return nil, "EACCES"
+			end
+			return open(name, flags, mode)
+		end)
+		assert.is_false(store.save({}))
+		assert.is_nil(Store.new(dir, root).load())
+		vim.uv.fs_open = open
+		fault("fs_rename", function(from, to)
+			if to == path then
+				return nil, "injected failure"
+			end
+			return rename(from, to)
+		end)
+		for _, action in ipairs({ "use", "save_as", "rename", "delete" }) do
+			assert.is_false(change(action, action == "save_as" and "Two" or "One", "New"))
+			assert.same(raw_index, vim.fn.readblob(path))
+			assert.same(points, store.load())
+			assert.equals(3, #vim.fn.readdir(dir))
+		end
+	end)
+
+	it("rejects damaged metadata and missing selected files without falling back to Default", function()
+		seed()
+		local path = store.path .. ".profiles.json"
+		assert.is_true(change("create", "One"))
+		assert.is_true(change("use", "One"))
+		local index = vim.json.decode(vim.fn.readfile(path)[1])
+		for _, bad in ipairs({
+			{ root = "wrong" },
+			{ version = 2 },
+			{ active = "unknown" },
+			{ previous = "unknown" },
+			{ names = { default = "Default", ["../escape"] = "One" }, active = "../escape" },
+			{ names = { default = "Default", [index.active] = "default" } },
+		}) do
+			vim.fn.writefile({ vim.json.encode(vim.tbl_extend("force", index, bad)) }, path)
+			local reader = Store.new(dir, root)
+			assert.is_nil(reader.load())
+			assert.is_false(reader.save({}))
+		end
+		vim.fn.writefile({ vim.json.encode(index) }, path)
+		vim.fn.delete(store.path)
+		assert.is_nil(Store.new(dir, root).load())
+		assert.is_false(store.save({}))
+	end)
 end)

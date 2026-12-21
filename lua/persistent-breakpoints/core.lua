@@ -7,18 +7,9 @@ local Debugger = require("persistent-breakpoints.debugger")
 local Tracking = require("persistent-breakpoints.tracking")
 local Restore = require("persistent-breakpoints.restore")
 local Records = require("persistent-breakpoints.records")
+local Project = require("persistent-breakpoints.project")
+local Profiles = require("persistent-breakpoints.profiles")
 local M = {}
-
----@class PBProject
----@field store PBStore
----@field data PBSnapshot
----@field tracked table<integer,PBTracked>
----@field dirty boolean A write is needed, including retries after a failed save.
----@field applying boolean
----@field blocked? string Destination of a failed switch. Freeze the source until recovery.
----@field pinned? string Effective cwd whose switch was deferred by an active debugger.
----@field deferred? boolean A refresh arrived during Run to Cursor.
----@field notices table<string,boolean>
 
 -- setup() establishes ownership before any event handler or edit uses it.
 ---@type PBProject
@@ -26,18 +17,6 @@ local project
 ---@type PBSettings
 local settings = {}
 local directory
-
-local function own(store, data, pinned)
-	project = {
-		store = store,
-		data = data,
-		tracked = {},
-		dirty = false,
-		applying = false,
-		notices = {},
-		pinned = pinned,
-	}
-end
 
 local function notify(message)
 	vim.notify("Breakpoint persistence: " .. message, vim.log.levels.WARN)
@@ -61,7 +40,7 @@ local function same_root(cwd)
 end
 
 local function owns_edits()
-	if project.blocked then
+	if project.blocked or project.recovery then
 		return false
 	end
 	local cwd = vim.fn.getcwd()
@@ -182,7 +161,19 @@ local function capture(buf, adopt, leaving)
 			complete = false
 		end
 	end
-	return complete, next(all) ~= nil
+	return complete, next(all) ~= nil, all
+end
+
+-- Keep raw I/O and JSON diagnostics out of automatic notifications. They
+-- can contain full filenames and fragments of user-supplied expressions.
+local function write_problem(err)
+	if err:find("another editor", 1, true) then
+		return "Project changed in another editor"
+	end
+	if err:find("4 MiB", 1, true) then
+		return "Snapshot exceeds 4 MiB"
+	end
+	return "Cannot save breakpoints. Check the store, permissions and project lock"
 end
 
 local function flush()
@@ -191,9 +182,7 @@ local function flush()
 		-- An incomplete capture still prevents a destructive reload or switch.
 		local ok, err = project.store.save(project.data)
 		if not ok then
-			warn(
-				project.store.root .. ": " .. err .. ". Changes remain in memory. Use :PBExport <file> before quitting"
-			)
+			warn(write_problem(err) .. ". Changes remain in memory. Use :PBExport <file> before quitting")
 			return false
 		end
 		project.dirty, project.notices = false, {}
@@ -206,8 +195,8 @@ end
 local function prepare_replacement()
 	-- dap.clear_breakpoints() enumerates all signs again to notify adapters.
 	-- Skip that call when the preflight already established there are none.
-	local complete, has_signs = capture(nil, false, true)
-	return flush() and complete, has_signs
+	local complete, has_signs, signs = capture(nil, false, true)
+	return flush() and complete, has_signs, signs
 end
 
 local function save(buf, adopt)
@@ -230,7 +219,7 @@ local function apply(buf)
 end
 
 local function refresh(buf)
-	if project and project.applying then
+	if project and (project.applying or project.recovery) then
 		return false
 	end
 	if project and Debugger.temporary() then
@@ -273,24 +262,28 @@ local function refresh(buf)
 	-- Read the destination before clearing DAP. A failed first load leaves
 	-- DAP usable but the store blocks writes until a successful reload.
 	local candidate = Store.new(directory, cwd)
-	local loaded, err = candidate.load()
+	local loaded = candidate.load()
 	if not loaded then
-		local message = candidate.path .. ": " .. err .. ". Store left untouched. "
+		local message = "Cannot read project breakpoints. Store left untouched. "
 		if project then
 			project.blocked = cwd
 			warn(message .. recovery(cwd))
 			return false
 		end
-		warn(message .. "Repair the store for " .. candidate.root .. ". Use :PBExport <file> before quitting")
+		warn(message .. "Check the profile index and snapshot in save_dir. Use :PBExport <file> before quitting")
 	end
 	if has_signs then
 		Debugger.clear()
 	end
-	own(candidate, loaded or {})
+	local switched = project ~= nil
+	project = Project.new(candidate, loaded or {})
 	if Debugger.temporary() then
 		project.deferred = true
 	else
 		apply()
+	end
+	if switched then
+		Profiles.emit("project", project.store.index)
 	end
 	return loaded ~= nil
 end
@@ -306,6 +299,10 @@ end
 -- in-progress restore, and temporary signs must never become project edits.
 local function editable()
 	M.setup()
+	if project.recovery then
+		notify("DAP rollback incomplete. Use :PBExport and restart before editing")
+		return false
+	end
 	if project.applying then
 		warn("wait for breakpoint restoration to finish before editing")
 		return false
@@ -363,11 +360,29 @@ function M.clear()
 	-- Commit the empty map first so a rejected clear leaves live signs intact.
 	local ok, err = project.store.save({})
 	if not ok then
-		notify(project.store.root .. ": " .. err .. ". Clear cancelled")
+		notify(write_problem(err) .. ". Clear cancelled")
 		return false
 	end
 	Debugger.clear()
-	own(project.store, {}, project.pinned)
+	project = Project.new(project.store, {}, project.pinned)
+	return true
+end
+
+local function change_collection(action, plan)
+	local ready, _, signs = prepare_replacement()
+	if not ready then
+		return false, "Cannot save the source profile. Review :PBList and :PBExport"
+	end
+	local next_owner, message, staged = Project.change(project, plan, signs, settings.on_load_breakpoint)
+	if not next_owner then
+		return false, message
+	end
+	project = next_owner
+	Restore.finish(project, staged, settings.on_load_breakpoint, warn)
+	if message then
+		warn(message)
+	end
+	Profiles.emit(action, project.store.index)
 	return true
 end
 
@@ -378,21 +393,11 @@ function M.reload()
 	if not editable() or Debugger.active() then
 		return false
 	end
-	local ready, has_signs = prepare_replacement()
-	if not ready then
-		return false
-	end
-	local loaded, err = project.store.load()
-	if not loaded then
+	local ok, err = change_collection("reload")
+	if not ok then
 		warn(err)
-		return false
 	end
-	if has_signs then
-		Debugger.clear()
-	end
-	own(project.store, loaded)
-	apply()
-	return true
+	return ok
 end
 
 function M.store_all(clear)
@@ -411,6 +416,76 @@ function M.snapshot()
 		capture()
 	end
 	return vim.deepcopy(project.data), project.store.path
+end
+
+-- Keep the editor owner private. A picker holds a validity check, never a
+-- mutable snapshot or a reference it can use to write to an old workspace.
+function M.profile_index()
+	M.setup()
+	if not project.store.index then
+		return nil, "Cannot read profiles. Repair the project store and reload"
+	end
+	return project.store.index
+end
+
+function M.profile_guard()
+	local index = M.profile_index()
+	local owner, cwd = project, vim.fn.getcwd()
+	return function()
+		return owner == project and index == project.store.index and cwd == vim.fn.getcwd()
+	end
+end
+
+function M.profile_snapshot(name)
+	local index, err = M.profile_index()
+	if not index then
+		return nil, err
+	end
+	local id = Profiles.find(index, name)
+	if not id then
+		return nil, "Unknown profile. Check :PBProfiles"
+	end
+	if id == index.active then
+		return (M.snapshot())
+	end
+	local data = project.store.inspect(id)
+	if not data then
+		return nil, "Cannot read profile. Check for external changes or damaged files"
+	end
+	return data
+end
+
+function M.change_profile(action, name, new_name)
+	if not editable() then
+		return false, "Profile editing is currently blocked"
+	end
+	local index, err = M.profile_index()
+	if not index then
+		return false, err
+	end
+	if action == "save" then
+		-- Explicit save, like store_breakpoints(), opts in to raw DAP signs.
+		-- Even a clean snapshot must not claim success against a stale index.
+		local complete = capture(nil, true)
+		local saved
+		if project.dirty then
+			saved = flush()
+		else
+			saved = project.store.verify()
+		end
+		if not complete or not saved then
+			return false, "Cannot save this profile. Review :PBDiff and :PBExport"
+		end
+		return true
+	end
+	if Debugger.active() then
+		return false, "Finish debugging before changing profiles"
+	end
+	local plan, reason = Profiles.plan(index, action, name, new_name)
+	if not plan then
+		return false, reason
+	end
+	return change_collection(action, plan)
 end
 
 function M.disk_snapshot()
