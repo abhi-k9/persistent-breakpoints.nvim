@@ -18,3 +18,6 @@ command! PBDiff lua require('persistent-breakpoints.api').diff_breakpoints()
 " the cursor as the destination when moving that entry.
 command! -nargs=? PBEdit call v:lua.require'persistent-breakpoints.api'.edit_breakpoint(<f-args>)
 command! -nargs=1 PBRemoveUnresolved call v:lua.require'persistent-breakpoints.api'.remove_unresolved(<f-args>)
+
+" Keep profile names as data, including spaces and quotes, across the Ex boundary.
+lua require('persistent-breakpoints.profile_ui').register()
