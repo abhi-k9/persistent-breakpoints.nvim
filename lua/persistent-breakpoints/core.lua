@@ -161,7 +161,7 @@ local function capture(buf, adopt, leaving)
 			complete = false
 		end
 	end
-	return complete, next(all) ~= nil, all
+	return complete, all
 end
 
 -- Keep raw I/O and JSON diagnostics out of automatic notifications. They
@@ -190,13 +190,25 @@ local function flush()
 	return true
 end
 
--- Reload and switch both clear all live signs. Check for untracked edits
--- first, even when the plugin has no tracked buffers of its own.
-local function prepare_replacement()
-	-- dap.clear_breakpoints() enumerates all signs again to notify adapters.
-	-- Skip that call when the preflight already established there are none.
-	local complete, has_signs, signs = capture(nil, false, true)
-	return flush() and complete, has_signs, signs
+-- Only this handoff may finish a source save after cwd has changed.
+-- Keep the preflight signs for rollback even if no buffers were tracked.
+local function change_collection(action, plan, destination)
+	local complete, signs = capture(nil, false, true)
+	if not flush() or not complete then
+		return false, "Cannot save the source profile. Review :PBList and :PBExport"
+	end
+	local next_owner, message, staged =
+		Project.change(project, destination or project.store, plan, signs, settings.on_load_breakpoint)
+	if not next_owner then
+		return false, message
+	end
+	project = next_owner
+	Restore.finish(project, staged, settings.on_load_breakpoint, warn)
+	if message then
+		warn(message)
+	end
+	Profiles.emit(action, project.store.index)
+	return true
 end
 
 local function save(buf, adopt)
@@ -227,7 +239,6 @@ local function refresh(buf)
 		return false
 	end
 	local cwd = vim.fn.getcwd()
-	local has_signs
 	if project then
 		if same_root(cwd) then
 			project.blocked, project.pinned = nil, nil
@@ -248,42 +259,29 @@ local function refresh(buf)
 			end
 			return false
 		end
-		-- The cwd has already changed. Only this transition can finish the
-		-- source save before the destination takes ownership of the signs.
 		project.pinned = nil
-		local ready
-		ready, has_signs = prepare_replacement()
-		if not ready then
+		local ok, err = change_collection("project", nil, Store.new(directory, cwd))
+		if not ok then
 			project.blocked = cwd
-			warn(recovery(cwd))
-			return false
+			warn(project.recovery and err or err .. ". " .. recovery(cwd))
 		end
+		return ok
 	end
-	-- Read the destination before clearing DAP. A failed first load leaves
-	-- DAP usable but the store blocks writes until a successful reload.
+	-- First load has no source to roll back to. Merge existing live signs,
+	-- leaving DAP usable for recovery even if the store cannot be loaded.
 	local candidate = Store.new(directory, cwd)
 	local loaded = candidate.load()
 	if not loaded then
-		local message = "Cannot read project breakpoints. Store left untouched. "
-		if project then
-			project.blocked = cwd
-			warn(message .. recovery(cwd))
-			return false
-		end
-		warn(message .. "Check the profile index and snapshot in save_dir. Use :PBExport <file> before quitting")
+		warn(
+			"Cannot read project breakpoints. Store left untouched. "
+				.. "Check the profile index and snapshot in save_dir. Use :PBExport <file> before quitting"
+		)
 	end
-	if has_signs then
-		Debugger.clear()
-	end
-	local switched = project ~= nil
 	project = Project.new(candidate, loaded or {})
 	if Debugger.temporary() then
 		project.deferred = true
 	else
 		apply()
-	end
-	if switched then
-		Profiles.emit("project", project.store.index)
 	end
 	return loaded ~= nil
 end
@@ -365,24 +363,6 @@ function M.clear()
 	end
 	Debugger.clear()
 	project = Project.new(project.store, {}, project.pinned)
-	return true
-end
-
-local function change_collection(action, plan)
-	local ready, _, signs = prepare_replacement()
-	if not ready then
-		return false, "Cannot save the source profile. Review :PBList and :PBExport"
-	end
-	local next_owner, message, staged = Project.change(project, plan, signs, settings.on_load_breakpoint)
-	if not next_owner then
-		return false, message
-	end
-	project = next_owner
-	Restore.finish(project, staged, settings.on_load_breakpoint, warn)
-	if message then
-		warn(message)
-	end
-	Profiles.emit(action, project.store.index)
 	return true
 end
 

@@ -67,6 +67,15 @@ function M.by_line(points)
 	return result
 end
 
+-- A single cursor lookup does not need an index of every other line.
+function M.at_line(points, line)
+	for _, bp in ipairs(points or {}) do
+		if bp.line == line then
+			return bp
+		end
+	end
+end
+
 function M.same_fields(a, b)
 	return a.condition == b.condition and a.hitCondition == b.hitCondition and a.logMessage == b.logMessage
 end

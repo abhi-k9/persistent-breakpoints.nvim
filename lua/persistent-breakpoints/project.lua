@@ -73,13 +73,13 @@ local function rollback(owner, signs)
 	local failed = false
 	local complete = Restore.apply(source, nil, nil, function()
 		failed = true
-	end)
+	end, {})
 	return complete and not failed and matches(source)
 end
 
--- A nil plan reloads the selection published by another editor. Both routes
--- keep the old owner until staging and any required publication succeed.
-function M.change(owner, plan, signs, hook)
+-- A nil plan loads an existing selection, either in this workspace or a new
+-- one. Every route keeps the old owner until staging and publication succeed.
+function M.change(owner, store, plan, signs, hook)
 	if not plan or plan.index.active ~= owner.store.index.active then
 		for buf in pairs(signs) do
 			if not Debugger.filename(buf) then
@@ -88,24 +88,30 @@ function M.change(owner, plan, signs, hook)
 		end
 	end
 	local candidate
-	local staged = hook and {} or nil
+	local staged = { callbacks = hook and {} or nil }
 	local unresolved = false
 	local function stage(data)
-		candidate = M.new(owner.store, data)
+		candidate = M.new(store, data)
 		if next(signs) then
 			Debugger.clear()
 		end
-		local ok = Restore.apply(candidate, nil, nil, function()
-			unresolved = true
-		end, staged)
-		assert(ok and matches(candidate), "cannot place destination breakpoints")
+		if next(data) then
+			local ok = Restore.apply(candidate, nil, nil, function()
+				unresolved = true
+			end, staged)
+			assert(ok, "cannot place destination breakpoints")
+		end
+		-- An empty-to-empty switch needs only the preflight enumeration.
+		if next(signs) or next(candidate.tracked) then
+			assert(matches(candidate), "unexpected destination breakpoints")
+		end
 	end
 	owner.applying = true
 	local ok, err
 	if plan then
-		ok, err = owner.store.change(plan, owner.data, stage)
+		ok, err = store.change(plan, owner.data, stage)
 	else
-		ok, err = owner.store.load(stage)
+		ok, err = store.load(stage)
 	end
 	if not ok and candidate then
 		local restored, complete = pcall(rollback, owner, signs)
@@ -121,7 +127,7 @@ function M.change(owner, plan, signs, hook)
 			return nil, "Activation failed. Original profile restored. Check storage and DAP"
 		end
 		if not plan then
-			return nil, "Cannot reload. Check the project index, snapshot and permissions before retrying"
+			return nil, "Cannot load breakpoints. Store left untouched. Check the index, snapshot and permissions"
 		end
 		if err:find("another editor", 1, true) then
 			return nil, "Another editor changed the project. Use :PBExport before reloading"
@@ -131,7 +137,7 @@ function M.change(owner, plan, signs, hook)
 	if unresolved then
 		err = "Some saved lines are unresolved. Review :PBList"
 	end
-	return candidate or owner, err, staged
+	return candidate or owner, err, staged.callbacks
 end
 
 return M
