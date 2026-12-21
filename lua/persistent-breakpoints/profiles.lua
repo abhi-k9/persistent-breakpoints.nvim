@@ -163,4 +163,17 @@ function M.plan(index, action, name, new_name)
 	return plan
 end
 
+-- Consumers see only committed selections. A faulty listener cannot
+-- retroactively turn a completed operation into a rejected edit.
+function M.emit(action, index)
+	local ok = pcall(vim.api.nvim_exec_autocmds, "User", {
+		pattern = "PBProfileChanged",
+		modeline = false,
+		data = { action = action, active = index.names[index.active] },
+	})
+	if not ok then
+		vim.notify("PBProfileChanged listener failed", vim.log.levels.WARN)
+	end
+end
+
 return M

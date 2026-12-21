@@ -2,6 +2,7 @@
 -- callers that already have field values can use set_breakpoint directly.
 local core = require("persistent-breakpoints.core")
 local views = require("persistent-breakpoints.views")
+local Profiles = require("persistent-breakpoints.profiles")
 local M = {
 	list_breakpoints = views.list,
 	diff_breakpoints = views.diff,
@@ -13,7 +14,58 @@ local M = {
 	reload_breakpoints = core.reload,
 	snapshot = core.snapshot,
 	store_breakpoints = core.store_all,
+	profile_snapshot = core.profile_snapshot,
 }
+
+-- Profile queries return detached values. Each mutation returns true or
+-- false plus a reason so callers need not parse notifications.
+function M.list_profiles()
+	local index, err = core.profile_index()
+	if not index then
+		return nil, err
+	end
+	return Profiles.list(index)
+end
+
+function M.active_profile()
+	local index, err = core.profile_index()
+	if not index then
+		return nil, err
+	end
+	return index.names[index.active]
+end
+
+function M.create_profile(name)
+	return core.change_profile("create", name)
+end
+
+function M.save_profile()
+	return core.change_profile("save")
+end
+
+function M.save_profile_as(name)
+	return core.change_profile("save_as", name)
+end
+
+function M.use_profile(name)
+	return core.change_profile("use", name)
+end
+
+function M.previous_profile()
+	return core.change_profile("previous")
+end
+
+function M.default_profile()
+	return core.change_profile("default")
+end
+
+function M.rename_profile(name, new_name)
+	return core.change_profile("rename", name, new_name)
+end
+
+function M.delete_profile(name)
+	return core.change_profile("delete", name)
+end
 
 -- Ex command arguments arrive as strings. Reject malformed input before
 -- prompting or touching an unresolved entry.
