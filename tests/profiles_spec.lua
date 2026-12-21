@@ -258,6 +258,12 @@ describe("project profiles", function()
 			return set(...)
 		end)
 		failed()
+		dap.set_breakpoint = function(...)
+			if vim.fn.line(".") ~= 2 then
+				return set(...)
+			end
+		end
+		failed()
 		dap.set_breakpoint = set
 		local rename = vim.uv.fs_rename
 		replace(vim.uv, "fs_rename", function(from, to)
@@ -271,6 +277,23 @@ describe("project profiles", function()
 		assert(api.use_profile("Two"))
 		assert.equals(3, calls)
 		assert.equals(2, #points())
+	end)
+
+	it("keeps the loaded owner when the index disappears on reload", function()
+		local _, path = api.snapshot()
+		assert(api.create_profile("Selected"))
+		assert(api.use_profile("Selected"))
+		assert(api.toggle_breakpoint())
+		local index = path .. ".profiles.json"
+		local saved = vim.fn.readfile(index, "b")
+		vim.fn.delete(index)
+		assert.is_false(api.reload_breakpoints())
+		assert.is_false(api.clear_all_breakpoints())
+		assert.equals("Selected", api.active_profile())
+		assert.equals(1, #points())
+		vim.fn.writefile(saved, index, "b")
+		assert(api.default_profile())
+		assert.equals(0, #points())
 	end)
 
 	it("keeps raw signs until explicit adoption, including an empty project", function()
@@ -356,6 +379,18 @@ describe("project profiles", function()
 		assert.is_false(api.save_profile())
 		assert.is_false(api.clear_all_breakpoints())
 		assert.is_false(api.rename_profile("Startup", "Clobber"))
+		local set = dap.set_breakpoint
+		local reject = true
+		replace(dap, "set_breakpoint", function(...)
+			if reject then
+				reject = false
+				return
+			end
+			return set(...)
+		end)
+		assert.is_false(api.reload_breakpoints())
+		assert.equals("Startup", api.active_profile())
+		assert.equals(1, #points())
 		assert(api.reload_breakpoints())
 		assert.equals("Default", api.active_profile())
 		assert(api.previous_profile())

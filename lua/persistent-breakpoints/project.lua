@@ -2,6 +2,7 @@
 -- change. Core installs the new owner only after the selection is durable.
 local Debugger = require("persistent-breakpoints.debugger")
 local Restore = require("persistent-breakpoints.restore")
+local Records = require("persistent-breakpoints.records")
 local M = {}
 
 ---@class PBProject
@@ -29,6 +30,28 @@ function M.new(store, data, pinned)
 	}
 end
 
+-- DAP setters can return normally even when sign_place() failed. Check the
+-- result once at the transaction boundary, including unexpected old signs.
+local function matches(candidate)
+	local all = Debugger.get()
+	for buf, entry in pairs(candidate.tracked) do
+		local live = Records.by_line(all[buf] or {})
+		for _, bp in ipairs(candidate.data[entry.path]) do
+			if not entry.pending[bp.line] then
+				if not live[bp.line] or not Records.same_fields(live[bp.line], bp) then
+					return false
+				end
+				live[bp.line] = nil
+			end
+		end
+		if next(live) then
+			return false
+		end
+		all[buf] = nil
+	end
+	return not next(all)
+end
+
 -- A failed clear may have left everything intact. Otherwise rebuild the
 -- exact live set. A pending line may now fit the file but a rejected switch
 -- must not consume it. The owner's original tracking queues remain valid.
@@ -51,14 +74,13 @@ local function rollback(owner, signs)
 	local complete = Restore.apply(source, nil, nil, function()
 		failed = true
 	end)
-	return complete and not failed
+	return complete and not failed and matches(source)
 end
 
--- This is the only path that stages a new profile. DAP's public setters can
--- raise, and rename can still fail after the signs changed. Either failure
--- leaves the old index current and requires the same rollback.
+-- A nil plan reloads the selection published by another editor. Both routes
+-- keep the old owner until staging and any required publication succeed.
 function M.change(owner, plan, signs, hook)
-	if plan.index.active ~= owner.store.index.active then
+	if not plan or plan.index.active ~= owner.store.index.active then
 		for buf in pairs(signs) do
 			if not Debugger.filename(buf) then
 				return nil, "Review breakpoints outside named files before switching profiles"
@@ -76,10 +98,15 @@ function M.change(owner, plan, signs, hook)
 		local ok = Restore.apply(candidate, nil, nil, function()
 			unresolved = true
 		end, staged)
-		assert(ok, "cannot place destination breakpoints")
+		assert(ok and matches(candidate), "cannot place destination breakpoints")
 	end
 	owner.applying = true
-	local ok, err = owner.store.change(plan, owner.data, stage)
+	local ok, err
+	if plan then
+		ok, err = owner.store.change(plan, owner.data, stage)
+	else
+		ok, err = owner.store.load(stage)
+	end
 	if not ok and candidate then
 		local restored, complete = pcall(rollback, owner, signs)
 		owner.recovery = not (restored and complete)
@@ -92,6 +119,9 @@ function M.change(owner, plan, signs, hook)
 		end
 		if candidate then
 			return nil, "Activation failed. Original profile restored. Check storage and DAP"
+		end
+		if not plan then
+			return nil, "Cannot reload. Check the project index, snapshot and permissions before retrying"
 		end
 		if err:find("another editor", 1, true) then
 			return nil, "Another editor changed the project. Use :PBExport before reloading"

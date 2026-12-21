@@ -358,6 +358,24 @@ function M.clear()
 	return true
 end
 
+local function change_collection(action, plan)
+	local ready, _, signs = prepare_replacement()
+	if not ready then
+		return false, "Cannot save the source profile. Review :PBList and :PBExport"
+	end
+	local next_owner, message, staged = Project.change(project, plan, signs, settings.on_load_breakpoint)
+	if not next_owner then
+		return false, message
+	end
+	project = next_owner
+	Restore.finish(project, staged, settings.on_load_breakpoint, warn)
+	if message then
+		warn(message)
+	end
+	Profiles.emit(action, project.store.index)
+	return true
+end
+
 function M.reload()
 	if not project then
 		return M.setup()
@@ -365,22 +383,11 @@ function M.reload()
 	if not editable() or Debugger.active() then
 		return false
 	end
-	local ready, has_signs = prepare_replacement()
-	if not ready then
-		return false
-	end
-	local loaded, err = project.store.load()
-	if not loaded then
+	local ok, err = change_collection("reload")
+	if not ok then
 		warn(err)
-		return false
 	end
-	if has_signs then
-		Debugger.clear()
-	end
-	project = Project.new(project.store, loaded)
-	apply()
-	Profiles.emit("reload", project.store.index)
-	return true
+	return ok
 end
 
 function M.store_all(clear)
@@ -468,21 +475,7 @@ function M.change_profile(action, name, new_name)
 	if not plan then
 		return false, reason
 	end
-	local ready, _, signs = prepare_replacement()
-	if not ready then
-		return false, "Cannot save the source profile. Review :PBList and :PBExport"
-	end
-	local next_owner, message, staged = Project.change(project, plan, signs, settings.on_load_breakpoint)
-	if not next_owner then
-		return false, message
-	end
-	project = next_owner
-	Restore.finish(project, staged, settings.on_load_breakpoint, warn)
-	if message then
-		warn(message)
-	end
-	Profiles.emit(action, project.store.index)
-	return true
+	return change_collection(action, plan)
 end
 
 function M.disk_snapshot()

@@ -13,7 +13,7 @@ local M = { export = Files.export }
 ---@field verify fun(): boolean, string?
 ---@field change fun(plan:table,data:PBSnapshot,stage?:fun(data:PBSnapshot)): boolean, string?
 ---@field peek fun(): PBSnapshot?, string?
----@field load fun(): PBSnapshot?, string?
+---@field load fun(stage?:fun(data:PBSnapshot)): PBSnapshot?, string?
 ---@field save fun(data: PBSnapshot): boolean, string?
 ---@field export fun(path: string, data: PBSnapshot)
 
@@ -99,13 +99,21 @@ function M.new(directory, cwd)
 		return data
 	end
 
-	function self.load()
+	function self.load(stage)
 		local ok, data = pcall(function()
 			local exists = Files.check_directory(directory)
 			local raw = exists and Files.read(index_path) or nil
+			assert(not index_raw or raw, "missing profile index. Restore the project backup before reloading")
 			local index = Profiles.decode(raw, root)
-			local map, bytes, old = read_member(index.active, raw ~= nil)
-			-- Change the baseline only after both documents validate.
+			local map, bytes, old = {}, nil, nil
+			if exists then
+				map, bytes, old = read_member(index.active, raw ~= nil)
+			end
+			-- An explicit reload can adopt another editor's selection. Keep
+			-- the old baseline until DAP also accepts the new snapshot.
+			if stage then
+				stage(map)
+			end
 			self.index, index_raw, self.path = index, raw, path(index.active)
 			baseline, legacy_baseline = bytes, old
 			return map
