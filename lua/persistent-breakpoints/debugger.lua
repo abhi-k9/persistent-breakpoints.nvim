@@ -53,8 +53,26 @@ function M.set(fields)
 	require("dap").set_breakpoint(fields.condition, fields.hitCondition, fields.logMessage)
 end
 
-function M.toggle()
-	require("dap").toggle_breakpoint()
+-- A successful setter and a failed sign_place() both return nil. Read only
+-- the target buffer and reuse the verified result for persistence. A failed
+-- replacement can remove the old sign before the new one is placed.
+function M.edit(buf, fields)
+	local line = vim.api.nvim_win_get_cursor(0)[1]
+	local before = Records.at_line(M.get(buf)[buf], line)
+	local ok
+	if fields then
+		ok = pcall(M.set, fields)
+	else
+		ok = pcall(require("dap").toggle_breakpoint)
+	end
+	local points = M.get(buf)[buf] or {}
+	local after = Records.at_line(points, line)
+	if fields then
+		ok = ok and after ~= nil and Records.same_fields(after, fields)
+	else
+		ok = ok and (before == nil) ~= (after == nil)
+	end
+	return ok, points, not after and before or nil
 end
 
 function M.clear()

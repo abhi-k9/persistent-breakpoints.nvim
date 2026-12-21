@@ -341,14 +341,35 @@ function M.changed()
 	return save(buf)
 end
 
-function M.toggle()
+local function edit(fields, source_line)
 	local buf, name = target_buffer()
-	if not buf then
+	if not buf or (source_line and not M.unresolved(buf, source_line)) then
 		return false
 	end
-	Debugger.toggle()
+	local owner = project
+	local ok, points, removed = Debugger.edit(buf, fields)
+	if project ~= owner or not owns_edits() or Debugger.temporary() then
+		return false
+	end
+	if not ok then
+		if removed then
+			-- A later capture must not interpret a lost sign as an explicit
+			-- deletion. Retry its last live fields on the next refresh.
+			track(buf, name)
+			project.tracked[buf].pending[removed.line] = removed
+		end
+		notify("DAP did not complete the edit. Review :PBList and retry")
+		return false
+	end
 	track(buf, name)
-	return save(buf)
+	if source_line then
+		project.tracked[buf].pending[source_line] = nil
+	end
+	return capture_buffer(buf, points) and flush()
+end
+
+function M.toggle()
+	return edit()
 end
 
 function M.clear()
@@ -561,17 +582,7 @@ function M.set_breakpoint(fields, source_line)
 	for _, key in ipairs(Records.fields) do
 		vim.validate(key, fields[key], "string", true)
 	end
-	local buf, name = target_buffer()
-	if not buf or (source_line and not M.unresolved(buf, source_line)) then
-		return false
-	end
-	Debugger.set(fields)
-	track(buf, name)
-	if source_line then
-		-- Consume the old location only after placement at the cursor succeeds.
-		project.tracked[buf].pending[source_line] = nil
-	end
-	return save(buf)
+	return edit(fields, source_line)
 end
 
 local function register_events()
