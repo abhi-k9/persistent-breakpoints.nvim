@@ -22,9 +22,19 @@ function M.absolute(path)
 		and (path:sub(1, 1) == "/" or path:match("^%a:[/\\]") ~= nil or path:sub(1, 2) == "\\\\")
 end
 
--- Build a fresh file map from decoded JSON or a live DAP snapshot. Copy only
--- fields a future session can restore. Sorting by line lets capture compare
--- snapshots even if DAP returned signs in a different order.
+-- Never retain verification state, adapter IDs or buffer numbers in a
+-- snapshot, unresolved queue or interactive target.
+function M.copy(bp)
+	local item = { line = bp.line }
+	for _, key in ipairs(M.fields) do
+		assert(bp[key] == nil or type(bp[key]) == "string", "invalid " .. key)
+		item[key] = bp[key]
+	end
+	return item
+end
+
+-- Build a fresh file map from decoded JSON or a live DAP snapshot.
+-- Sorting by line makes comparisons independent of DAP sign order.
 ---@return PBSnapshot
 function M.validate(data)
 	assert(type(data) == "table" and (not vim.islist(data) or next(data) == nil), "expected file map")
@@ -45,12 +55,7 @@ function M.validate(data)
 				"invalid/duplicate breakpoint line"
 			)
 			lines[bp.line] = true
-			local item = { line = bp.line }
-			for _, key in ipairs(M.fields) do
-				assert(bp[key] == nil or type(bp[key]) == "string", "invalid " .. key)
-				item[key] = bp[key]
-			end
-			result[path][#result[path] + 1] = item
+			result[path][#result[path] + 1] = M.copy(bp)
 		end
 		table.sort(result[path], function(a, b)
 			return a.line < b.line

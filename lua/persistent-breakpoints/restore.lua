@@ -108,21 +108,19 @@ local function apply_buffer(project, buf, hook, warn, staged)
 			local ok = pcall(place, buf, bp, hook, warn)
 			if not ok then
 				rejected(line)
-			elseif staged or hook then
+			elseif staged then
 				remaining[line] = nil
-				if staged then
-					staged.signs[buf] = staged.signs[buf] or {}
-					table.insert(staged.signs[buf], bp)
-					if staged.callbacks then
-						table.insert(staged.callbacks, { buf = buf, bp = bp })
-					end
+				staged.signs[buf] = staged.signs[buf] or {}
+				table.insert(staged.signs[buf], bp)
+				if staged.callbacks then
+					table.insert(staged.callbacks, { buf = buf, bp = bp })
 				end
-				if hook then
-					ran_hook = true
-					-- A hook may have changed later lines through DAP itself.
-					if index < #lines and vim.api.nvim_buf_is_loaded(buf) then
-						live = Records.by_line(Debugger.get(buf)[buf] or {})
-					end
+			elseif hook then
+				remaining[line] = nil
+				ran_hook = true
+				-- A hook may have changed later lines through DAP itself.
+				if index < #lines and vim.api.nvim_buf_is_loaded(buf) then
+					live = Records.by_line(Debugger.get(buf)[buf] or {})
 				end
 			else
 				verify[#verify + 1] = line

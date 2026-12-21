@@ -251,7 +251,7 @@ local function edit(fields, source_line)
 			-- A later capture must not interpret a lost sign as an explicit
 			-- deletion. Retry its last live fields on the next refresh.
 			track(buf, name)
-			project.tracked[buf].pending[removed.line] = removed
+			project.tracked[buf].pending[removed.line] = Records.copy(removed)
 		end
 		notify("DAP did not complete the edit. Review :PBList and retry")
 		return false
@@ -436,12 +436,7 @@ function M.edit_target(source_line)
 		local result = {}
 		for _, bp in ipairs(Debugger.get(buf)[buf] or {}) do
 			if bp.line == cursor[1] or bp.line == source_line then
-				result[#result + 1] = {
-					line = bp.line,
-					condition = bp.condition,
-					hitCondition = bp.hitCondition,
-					logMessage = bp.logMessage,
-				}
+				result[#result + 1] = Records.copy(bp)
 			end
 		end
 		return result
