@@ -3,7 +3,8 @@
 Keep nvim-dap breakpoints between Neovim sessions. This maintenance fork saves
 ordinary breakpoints, conditions, hit counts, and log messages per working
 directory. Reopen a file from the same project directory to restore its
-breakpoints. You can list the whole project's breakpoints before opening a file.
+breakpoints. Use optional [named profiles](#breakpoint-profiles) to keep
+separate collections for different debugging tasks in the same project.
 
 ## Install and configure
 
@@ -32,13 +33,47 @@ the storage location, pass `save_dir` in the setup options. The default is
 3. Quit, start Neovim from the same directory, and run `:PBList`. Press
    Enter on a quickfix entry to open the file at its breakpoint.
 
-To use F9 for toggling, add this optional mapping to your config:
+The plugin sets no keymaps. Here are two optional mappings.
 
 ```lua
 vim.keymap.set("n", "<F9>", "<cmd>PBToggleBreakpoint<CR>", { desc = "Toggle saved breakpoint" })
+vim.keymap.set("n", "<leader>bp", "<cmd>PBProfiles<CR>", { desc = "Breakpoint profiles" })
 ```
 
+## Breakpoint profiles
+
+Your existing collection is **Default**. Keep using it without changing
+your setup or migrating any files. Each project remembers its own active
+and previous profiles. Run `:PBProfiles` to browse and manage them using
+Neovim's built-in picker or your configured `vim.ui` provider.
+
+Try this in a project with a saved breakpoint.
+
+1. `:PBProfileSaveAs Startup` makes an independent copy of Default, including
+   closed files and unresolved lines. `:PBProfileCreate Memory debugging`
+   creates an empty collection. Both leave Default active.
+2. `:PBProfileUse Startup` switches to the copy. Add a condition with `:PBEdit`.
+3. `:PBProfileUse Memory debugging` gives you a clean slate. Add a breakpoint
+   with `:PBToggleBreakpoint`. Edits save to the active profile automatically.
+4. Quit and restart Neovim in the same project. `:PBProfileCurrent` shows
+   `Memory debugging`. Open your file to see its sign. `:PBProfileInspect Startup`
+   shows the other collection in quickfix without activating it.
+5. `:PBProfilePrevious` returns to Startup. `:PBProfileDefault` brings back
+   your original collection.
+
+Use `:PBProfileSave` to capture direct DAP changes. `:PBProfileRename {name}`
+renames the active named profile. `:PBProfileDelete {name}` asks before
+deleting an inactive named profile. Enter names with spaces as written.
+Default is permanent. Finish debugging before changing profiles.
+
+Switching saves the source first. If that fails, export unsaved changes with
+`:PBExport {new-file}` before quitting. See `:help persistent-breakpoints-profiles`
+for the Lua API and [profile recovery](doc/reliability.md#profile-recovery-and-downgrade)
+before restoring a backup or downgrading.
+
 ## Work with breakpoints
+
+These commands, including list, diff and export, use the active profile.
 
 | To… | Run |
 | --- | --- |
@@ -47,10 +82,10 @@ vim.keymap.set("n", "<F9>", "<cmd>PBToggleBreakpoint<CR>", { desc = "Toggle save
 | Find a breakpoint in any file in the project | `:PBList`. An unloaded file gets its breakpoints when you open it. |
 | Move a saved breakpoint that the plugin couldn't place | In its file, put the cursor on the desired line and run `:PBEdit {saved-line}`. |
 | Remove one unresolved breakpoint | `:PBRemoveUnresolved {saved-line}` in its file |
-| Clear all breakpoints in the current project | `:PBClearAllBreakpoints` |
+| Clear the active profile and live DAP signs | `:PBClearAllBreakpoints` |
 
 Use a named file buffer to set breakpoints. Press Escape or Ctrl-C to discard
-all answers. If the cursor, file, text, window, project or target breakpoint
+all answers. If the cursor, file, text, window, project, profile or target breakpoint
 changes while you type, the plugin cancels the edit. Review the location and
 start the command again.
 
@@ -131,6 +166,7 @@ nvim --headless --noplugin -u NONE -l tests/run.lua
 ```
 
 - For persistence and file errors, start with [store_spec.lua](tests/store_spec.lua).
+- For switching, rollback and multi-editor profile tests, see [profiles_spec.lua](tests/profiles_spec.lua).
 - For commands, sign movement, and restore events, start with [lifecycle_spec.lua](tests/lifecycle_spec.lua).
 - For file identity, save-as and restart checks, see [rename_spec.lua](tests/rename_spec.lua).
 - For scheduled changes during keyboard input, see [prompts_spec.lua](tests/prompts_spec.lua).

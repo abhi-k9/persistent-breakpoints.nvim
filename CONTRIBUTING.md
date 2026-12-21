@@ -15,6 +15,12 @@ flowchart LR
     core -->|Check file identity| tracking["tracking.lua<br/>Moves and copies"]
     core -->|Normalize live and pending lines| records["records.lua<br/>Breakpoint values"]
     core -->|Save snapshot| store["store.lua<br/>Validated project JSON"]
+    store --> files["files.lua<br/>Bounded I/O, lock and replacement"]
+    picker["profile_ui.lua<br/>Commands and picker"] --> commands
+    core --> profiles["profiles.lua<br/>Validate and plan"]
+    core --> project["project.lua<br/>Stage or roll back signs"]
+    project --> store
+    project --> restore
     store -->|Load files and lines| core
     core -->|Saved lines for a loaded buffer| restore["restore.lua<br/>Match by line and retry"]
     restore -->|Place missing signs| debugger
@@ -47,6 +53,24 @@ flowchart LR
 
 The [reliability guide](doc/reliability.md) covers migration, failure recovery
 and the two nvim-dap internals that need compatibility tests.
+
+### Follow a profile switch
+
+1. `profile_ui.lua` passes strings directly to the public API. A picker
+   callback retains a guard for the original owner, index and effective cwd.
+   `profiles.lua` validates a request and prepares a new index without
+   changing live state.
+2. `core.change_profile()` checks debugger ownership and uses the same
+   capture and save path as a workspace switch. Only the active collection
+   owns tracking queues. Inactive snapshots stay on disk.
+3. `store.change()` rechecks the index and active bytes under the project
+   lock. For activation, it validates the destination and prepares the new
+   index file. Before publishing, it calls back into `project.lua` to stage
+   and verify DAP signs through `restore.lua`. A failed stage or rename
+   restores the original signs. Reload uses the same staging code.
+4. After publication and lock release, core installs the owner, runs deferred
+   load hooks and announces `User PBProfileChanged`. Keep user callbacks
+   outside the lock. A listener may itself change the workspace.
 
 ## Development setup
 
@@ -90,6 +114,20 @@ Linux runs all suites on Neovim 0.12 and 0.13 against an older pinned DAP
 revision and current upstream. Windows and macOS exercise storage on 0.13.
 When the DAP jobs disagree, check structured enumeration and Run to Cursor
 in [debugger.lua](lua/persistent-breakpoints/debugger.lua).
+
+For a local comparison, use the same Neovim and DAP versions in both
+checkouts. Run this command from each root, using the new script's absolute
+path for a revision that predates it.
+
+```sh
+nvim --headless --noplugin -u NONE -i NONE -l tests/benchmark.lua
+```
+
+The script uses temporary projects and reports medians over 30 iterations.
+It measures warm setup, restore, edits and switching for 10 and 5,000
+breakpoints with ten live signs. On profile builds it adds eight copies and
+checks resource counts across switches and session events. Compare timings
+on the same machine. Only resource growth should fail the check.
 
 ## Pull requests
 
