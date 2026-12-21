@@ -164,15 +164,25 @@ local function capture(buf, adopt, leaving)
 	return complete, next(all) ~= nil, all
 end
 
+-- Keep raw I/O and JSON diagnostics out of automatic notifications. They
+-- can contain full filenames and fragments of user-supplied expressions.
+local function write_problem(err)
+	if err:find("another editor", 1, true) then
+		return "Project changed in another editor"
+	end
+	if err:find("4 MiB", 1, true) then
+		return "Snapshot exceeds 4 MiB"
+	end
+	return "Cannot save breakpoints. Check the store, permissions and project lock"
+end
+
 local function flush()
 	if project.dirty then
 		-- A problem in one buffer must not block writes for other files.
 		-- An incomplete capture still prevents a destructive reload or switch.
 		local ok, err = project.store.save(project.data)
 		if not ok then
-			warn(
-				project.store.root .. ": " .. err .. ". Changes remain in memory. Use :PBExport <file> before quitting"
-			)
+			warn(write_problem(err) .. ". Changes remain in memory. Use :PBExport <file> before quitting")
 			return false
 		end
 		project.dirty, project.notices = false, {}
@@ -252,15 +262,15 @@ local function refresh(buf)
 	-- Read the destination before clearing DAP. A failed first load leaves
 	-- DAP usable but the store blocks writes until a successful reload.
 	local candidate = Store.new(directory, cwd)
-	local loaded, err = candidate.load()
+	local loaded = candidate.load()
 	if not loaded then
-		local message = candidate.path .. ": " .. err .. ". Store left untouched. "
+		local message = "Cannot read project breakpoints. Store left untouched. "
 		if project then
 			project.blocked = cwd
 			warn(message .. recovery(cwd))
 			return false
 		end
-		warn(message .. "Repair the store for " .. candidate.root .. ". Use :PBExport <file> before quitting")
+		warn(message .. "Check the profile index and snapshot in save_dir. Use :PBExport <file> before quitting")
 	end
 	if has_signs then
 		Debugger.clear()
@@ -350,7 +360,7 @@ function M.clear()
 	-- Commit the empty map first so a rejected clear leaves live signs intact.
 	local ok, err = project.store.save({})
 	if not ok then
-		notify(project.store.root .. ": " .. err .. ". Clear cancelled")
+		notify(write_problem(err) .. ". Clear cancelled")
 		return false
 	end
 	Debugger.clear()

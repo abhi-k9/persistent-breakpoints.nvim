@@ -26,9 +26,10 @@ end
 local function call_hook(hook, bp, buf, warn)
 	-- Keep the snake_case contract. A hook failure cannot undo placement.
 	local fields = { condition = bp.condition, hit_condition = bp.hitCondition, log_message = bp.logMessage }
-	local ok, err = pcall(hook, fields, buf, bp.line)
+	-- A callback error can contain the entire argument, including conditions.
+	local ok = pcall(hook, fields, buf, bp.line)
 	if not ok then
-		warn("on_load_breakpoint failed: " .. tostring(err))
+		warn(("on_load_breakpoint failed for buffer %d on line %d"):format(buf, bp.line))
 	end
 end
 
@@ -74,13 +75,13 @@ local function apply_buffer(project, buf, hook, warn, staged)
 		local bp = remaining[line]
 		if live[line] then
 			if not Records.same_fields(live[line], bp) then
-				warn(("keeping live breakpoint fields at %s:%d"):format(name, line))
+				warn(("keeping live breakpoint fields in buffer %d on line %d"):format(buf, line))
 			end
 			remaining[line] = nil
 		elseif line > vim.api.nvim_buf_line_count(buf) then
-			warn(("saved line exceeds file length: %s:%d"):format(name, line))
+			warn(("saved line %d exceeds length of buffer %d. Review :PBList"):format(line, buf))
 		else
-			local ok, err = pcall(place, buf, bp, hook, warn)
+			local ok = pcall(place, buf, bp, hook, warn)
 			if ok then
 				remaining[line] = nil
 				if staged then
@@ -95,7 +96,7 @@ local function apply_buffer(project, buf, hook, warn, staged)
 				end
 			else
 				failed = true
-				warn(("restore failed at %s:%d: %s"):format(name, line, tostring(err)))
+				warn(("restore failed in buffer %d on line %d. Review :PBList"):format(buf, line))
 			end
 		end
 	end
@@ -121,7 +122,7 @@ function M.apply(project, buf, hook, warn, staged)
 					complete = false
 				end
 				if not ok then
-					warn("restore failed: " .. tostring(ran_hook))
+					warn(("restore failed in buffer %d. Review :PBList"):format(target))
 				elseif ran_hook then
 					rescan = true
 				end
