@@ -20,7 +20,11 @@ local function valid_id(id)
 end
 
 local function unique_id()
-	return (vim.uv.random(16):gsub(".", function(c)
+	local bytes = vim.uv.random(16)
+	if not bytes then
+		return nil
+	end
+	return (bytes:gsub(".", function(c)
 		return ("%02x"):format(c:byte())
 	end))
 end
@@ -38,7 +42,8 @@ local function valid_name(name)
 	then
 		return false
 	end
-	local stem = vim.trim(name:match("^[^.]*")):lower()
+	-- Windows also treats superscript 1, 2 and 3 as device numbers.
+	local stem = vim.trim(name:match("^[^.]*")):lower():gsub("¹", "1"):gsub("²", "2"):gsub("³", "3")
 	if
 		stem == "con"
 		or stem == "nul"
@@ -49,7 +54,14 @@ local function valid_name(name)
 	then
 		return false
 	end
-	return vim.fn.list2str(vim.fn.str2list(name, true), true) == name
+	local chars = vim.fn.str2list(name, true)
+	for _, code in ipairs(chars) do
+		-- Vim can round-trip surrogates and values outside Unicode.
+		if (code >= 128 and code <= 159) or (code >= 0xD800 and code <= 0xDFFF) or code > 0x10FFFF then
+			return false
+		end
+	end
+	return vim.fn.list2str(chars, true) == name
 end
 
 -- Validate the complete index before resolving a single ID. Never infer a
@@ -133,8 +145,13 @@ function M.plan(index, action, name, new_name)
 		end
 		if action ~= "rename" then
 			id = unique_id()
+			if not id or index.names[id] then
+				return nil, "Cannot allocate a new profile ID"
+			end
 			plan.created = id
 			plan.copy = action == "save_as"
+		elseif label == name then
+			return nil, "Profile name is unchanged"
 		end
 		if not id or id == "default" then
 			return nil, "Choose an existing named profile to rename"
@@ -160,6 +177,9 @@ function M.plan(index, action, name, new_name)
 		return nil, "Unknown profile operation"
 	end
 	next_index.revision = unique_id()
+	if not next_index.revision or next_index.revision == index.revision then
+		return nil, "Cannot allocate a new profile revision"
+	end
 	return plan
 end
 

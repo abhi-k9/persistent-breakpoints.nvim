@@ -322,16 +322,21 @@ describe("breakpoint storage", function()
 			"nul",
 			"prn",
 			"com1",
+			"com¹.txt",
+			"LPT³",
 			"LPT9.log",
 			"DEFAULT",
 			string.rep("x", 129),
 			string.char(255),
+			string.char(237, 160, 128),
+			string.char(244, 144, 128, 128),
 		}) do
 			assert.is_false(change("create", name))
 		end
 		assert.equals(1, #vim.fn.readdir(dir))
 		assert.is_true(change("create", "雪 Render"))
 		assert.is_false(change("create", "雪 render"))
+		assert.is_false(change("rename", "雪 Render", "雪 Render"))
 		local id = Profiles.find(store.index, "雪 Render")
 		assert.is_nil(Profiles.find(store.index, "default"))
 		for _, path in ipairs(vim.fn.readdir(dir)) do
