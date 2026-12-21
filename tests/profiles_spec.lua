@@ -574,4 +574,26 @@ describe("project profiles", function()
 		assert.equals("Local", api.active_profile())
 		assert.equals(1, #points())
 	end)
+
+	it("restores a real saved workspace with its latest persisted selection", function()
+		assert(api.set_breakpoint(fields))
+		assert(api.save_profile_as("Rendering"))
+		local session = root .. "/Session.vim"
+		local options = vim.o.sessionoptions
+		vim.o.sessionoptions = "buffers,curdir"
+		vim.cmd.mksession(session)
+		vim.o.sessionoptions = options
+		-- Session files restore the workspace. A stale session must never
+		-- overwrite the newer profile selection from the project store.
+		assert(api.use_profile("Rendering"))
+		select_line(2)
+		assert(api.toggle_breakpoint())
+		vim.cmd.cd(root .. "/other")
+		vim.cmd.enew()
+		assert.equals("Default", api.active_profile())
+		vim.cmd.source(session)
+		assert.equals("Rendering", api.active_profile())
+		assert.equals(2, #points(vim.fn.bufnr(file)))
+		assert.equals(1, #api.profile_snapshot("Default")[file])
+	end)
 end)
