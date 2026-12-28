@@ -184,9 +184,9 @@ function M.new(directory, cwd)
 		end
 		local ok, err = pcall(function()
 			local encoded = encode(self.index.active, data)
-			Files.with_lock(directory, lock, function()
+			Files.with_lock(directory, lock, function(owns_lock)
 				check_baseline()
-				Files.replace(self.path, encoded, before_publish)
+				Files.replace(self.path, encoded, owns_lock, before_publish)
 				baseline, legacy_baseline = encoded, nil
 			end)
 		end)
@@ -199,12 +199,12 @@ function M.new(directory, cwd)
 	-- A failed first opt-in must leave a legacy-only installation intact.
 	-- Record each file only after its rename succeeds. While still holding
 	-- the lock, remove just our unpublished bytes, never an existing file.
-	local function create_members(plan, data, created)
+	local function create_members(plan, data, created, owns_lock)
 		local function create(id, map)
 			local filename = path(id)
 			assert(not Files.read(filename), "profile ID already exists")
 			local bytes = encode(id, map)
-			Files.replace(filename, bytes)
+			Files.replace(filename, bytes, owns_lock)
 			created[filename] = bytes
 		end
 		create(plan.created, plan.copy and data or {})
@@ -220,7 +220,7 @@ function M.new(directory, cwd)
 	function self.change(plan, data, stage)
 		local index = plan.index
 		local warning
-		local ok, err = pcall(Files.with_lock, directory, lock, function()
+		local ok, err = pcall(Files.with_lock, directory, lock, function(owns_lock)
 			check_baseline()
 			local encoded = vim.json.encode(index)
 			local target, bytes
@@ -230,17 +230,17 @@ function M.new(directory, cwd)
 				read_member(plan.deleted, true)
 			end
 			local created = {}
-			local published, reason = pcall(Files.replace, index_path, encoded, function()
+			local published, reason = pcall(Files.replace, index_path, encoded, owns_lock, function()
 				if target then
 					stage(target)
 				elseif plan.created then
-					create_members(plan, data, created)
+					create_members(plan, data, created, owns_lock)
 				end
 			end)
 			if not published then
 				for filename, content in pairs(created) do
 					local readable, current = pcall(Files.read, filename)
-					if readable and current == content then
+					if readable and current == content and owns_lock() then
 						vim.uv.fs_unlink(filename)
 					end
 				end

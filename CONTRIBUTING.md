@@ -52,7 +52,10 @@ flowchart LR
 - **Storage.** A successful load establishes the exact bytes used for conflict
   detection. A preview leaves those bytes alone. Hold the lock while checking
   them and replacing the verified temporary file. Keep malformed JSON and
-  conflicting editor snapshots recoverable.
+  conflicting editor snapshots recoverable. Verify lock identity immediately
+  before publishing a snapshot or index and before removing the lock.
+  The replacement-writer case in `tests/store_spec.lua` moves a live lock
+  in a temporary store to exercise this failure.
 
 The [reliability guide](doc/reliability.md) covers migration, failure recovery
 and the two nvim-dap internals that need compatibility tests.

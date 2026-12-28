@@ -167,6 +167,8 @@ During debugging, only inspection, ordinary breakpoint edits and saving are
 available. Run to Cursor also suspends edits and saving. Profile changes
 in another editor block stale writes. Export pending changes before closing
 that editor. With a clean snapshot, reload_breakpoints() adopts disk state.
+A lost or replaced project lock also stops publication. Never remove a live
+lock. Use |:PBExport| to keep a copy of pending edits.
 Back up the entire save_dir before repair. For downgrade, return to Default,
 close editors and keep the index and named snapshots together for re-upgrade.
 

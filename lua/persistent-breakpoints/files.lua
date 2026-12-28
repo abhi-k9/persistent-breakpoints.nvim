@@ -80,9 +80,19 @@ function M.with_lock(directory, path, commit)
 		assert(M.check_directory(directory), "cannot create store directory")
 	end
 	local lock = assert(uv.fs_open(path, "wx", FILE_MODE))
-	local ok, err = pcall(commit)
+	-- A stale-lock recovery attempt may have moved our file while DAP was
+	-- staging a change. Compare the open handle to the current directory entry.
+	local function owns_lock()
+		local held = uv.fs_fstat(lock)
+		local current = uv.fs_lstat(path)
+		return held and current and held.dev == current.dev and held.ino == current.ino
+	end
+	local ok, err = pcall(commit, owns_lock)
+	local release = owns_lock()
 	uv.fs_close(lock)
-	uv.fs_unlink(path)
+	if release then
+		uv.fs_unlink(path)
+	end
 	if not ok then
 		error(err, 0)
 	end
@@ -90,7 +100,7 @@ end
 
 -- Verify the closed sibling before rename. A failed read can still cancel
 -- the operation here. Once rename succeeds the replacement is committed.
-function M.replace(path, encoded, before_publish)
+function M.replace(path, encoded, owns_lock, before_publish)
 	assert(#encoded <= LIMIT, "breakpoint store exceeds 4 MiB")
 	local fd, temporary = uv.fs_mkstemp(path .. ".tmp-XXXXXX")
 	assert(fd, temporary)
@@ -105,6 +115,7 @@ function M.replace(path, encoded, before_publish)
 		if before_publish then
 			before_publish()
 		end
+		assert(owns_lock(), "project lock changed in another editor")
 		assert(uv.fs_rename(temporary, path))
 	end)
 	if not ok then

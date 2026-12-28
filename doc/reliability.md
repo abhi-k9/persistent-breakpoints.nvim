@@ -285,6 +285,10 @@ A writer holds `<base>.lock` while checking the last known bytes, writing
 and flushing a temporary sibling, verifying it and renaming it over the
 destination. After an interruption, close all relevant editors, back up the
 directory and remove only confirmed stale `.lock` and `.tmp-*` files.
+If the lock disappears or changes identity during staging, the writer
+aborts publication and leaves any replacement lock alone. Export unsaved
+edits with `:PBExport {new-file}`. Never remove a live lock. The filesystem
+cannot make the identity check and the following rename a single operation.
 The parent directory is not synced, so power loss can still lose a save.
 Network shares and antivirus interference need local validation. See the
 [test matrix](../CONTRIBUTING.md#checks) for automated coverage.

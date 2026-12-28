@@ -111,6 +111,9 @@ project or loading the next one fails, **edits and clear are blocked**.
 to its directory, or repair the problem and retry the switch with
 `:lua require("persistent-breakpoints.api").load_breakpoints()`.
 
+Leave the project lock in place while any editor is saving. A missing or
+replaced lock during staging cancels publication.
+
 If a save reports that another editor changed the store, keep the editor with
 the rejected save open. Use `:PBDiff` to inspect changes and
 `:PBExport {new-file}` to save a recovery copy before quitting. Choose a
