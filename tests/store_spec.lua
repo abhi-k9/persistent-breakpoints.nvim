@@ -447,6 +447,30 @@ describe("breakpoint storage", function()
 		assert.equals("default", store.index.active)
 	end)
 
+	it("leaves retired snapshots alone if lock ownership changes after index publication", function()
+		seed()
+		assert.is_true(change("create", "One"))
+		assert.is_true(change("use", "One"))
+		local retired = store.path
+		assert.is_true(change("default"))
+		local lock, rename = store.path .. ".lock", vim.uv.fs_rename
+		fault("fs_rename", function(from, to)
+			local ok, err = rename(from, to)
+			if ok and to == store.path .. ".profiles.json" then
+				assert(rename(lock, lock .. ".old"))
+				assert.equals(0, vim.fn.writefile({ "replacement" }, lock))
+			end
+			return ok, err
+		end)
+		local deleted, warning = change("delete", "One")
+		assert.is_true(deleted)
+		assert.is_truthy(vim.uv.fs_stat(retired))
+		assert.matches("Unreferenced snapshot", warning)
+		assert.same({ "replacement" }, vim.fn.readfile(lock))
+		assert.same(points, store.load())
+		assert.is_false(change("use", "One"))
+	end)
+
 	it("protects the index against lock contention, denied reads and failed publication", function()
 		seed()
 		local path = store.path .. ".profiles.json"

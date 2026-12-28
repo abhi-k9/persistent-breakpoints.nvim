@@ -253,7 +253,7 @@ function M.new(directory, cwd)
 			end
 			if target then
 				self.path, baseline, legacy_baseline = path(index.active), bytes, nil
-			elseif plan.deleted and not vim.uv.fs_unlink(path(plan.deleted)) then
+			elseif plan.deleted and (not owns_lock() or not vim.uv.fs_unlink(path(plan.deleted))) then
 				warning = "Profile removed from index. Unreferenced snapshot remains in private storage"
 			end
 		end)
